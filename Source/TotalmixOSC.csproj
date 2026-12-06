@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>false</UseWindowsForms>
+    <UseWPF>true</UseWPF>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <AssemblyName>TotalmixOSC</AssemblyName>
+    <RootNamespace>TotalmixOSC</RootNamespace>
+    <ApplicationIcon>TotalmixOSC.ico</ApplicationIcon>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="TotalmixOSC.ico" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Vortice.Direct2D1" Version="3.8.3" />
+    <Compile Remove="MainForm.cs" />
+    <Compile Remove="MixerBusCanvas.cs" />
+    <Compile Remove="UniformScaleDecorator.cs" />
+  </ItemGroup>
+</Project>
