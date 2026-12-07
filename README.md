@@ -45,7 +45,7 @@ Click the channel's `⚙`, `EQ`, or `D` button to open its editor. The three cat
 - **⚙ Settings — Hardware Inputs:** preamp gain, 48 V, instrument, pad, and AutoSet appear only when the channel exposes those controls; input processing includes MS, phase, width, PFL, delay, color, and stereo.
 - **⚙ Settings — Software Playback:** playback channel, MS, phase, width, PFL, delay, color, and stereo.
 - **⚙ Settings — Hardware Outputs:** reference level, FX return, crossfeed, loopback, talkback selection, phase, width, delay, color, and stereo.
-- **EQ:** Low Cut, three EQ bands and their filter types, plus Room EQ bands.
+- **EQ:** Low Cut and three EQ bands with their filter types on each bus; Room EQ controls appear on Hardware Outputs only.
 - **D Dynamics:** dynamics gain, attack and release, compressor and expander threshold/ratio, and Auto Level controls.
 
 ## MIDI

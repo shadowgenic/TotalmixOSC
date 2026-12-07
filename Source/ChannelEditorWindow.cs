@@ -201,11 +201,14 @@ internal sealed class ChannelEditorWindow : Window
             _ => [("Channel", common)]
         };
         yield return ("Settings", settingsGroups);
-        yield return ("EQ", [
+        var eqGroups = new List<(string Name, string[] Parameters)>
+        {
             ("Low Cut", ["lowcut/enable", "lowcut/freq", "lowcut/slope"]),
-            ("3 band EQ", ["eq/enable", "eq/band1type", "eq/band1gain", "eq/band1freq", "eq/band1q", "eq/band2gain", "eq/band2freq", "eq/band2q", "eq/band3type", "eq/band3gain", "eq/band3freq", "eq/band3q"]),
-            ("Room EQ", ["roomeq/enable", .. Enumerable.Range(1, 9).SelectMany(i => new[] { $"roomeq/band{i}gain", $"roomeq/band{i}freq", $"roomeq/band{i}q" }), "roomeq/band1type", "roomeq/band8type", "roomeq/band9type"])
-        ]);
+            ("3 band EQ", ["eq/enable", "eq/band1type", "eq/band1gain", "eq/band1freq", "eq/band1q", "eq/band2gain", "eq/band2freq", "eq/band2q", "eq/band3type", "eq/band3gain", "eq/band3freq", "eq/band3q"])
+        };
+        if (bus == "output")
+            eqGroups.Add(("Room EQ", ["roomeq/enable", .. Enumerable.Range(1, 9).SelectMany(i => new[] { $"roomeq/band{i}gain", $"roomeq/band{i}freq", $"roomeq/band{i}q" }), "roomeq/band1type", "roomeq/band8type", "roomeq/band9type"]));
+        yield return ("EQ", eqGroups.ToArray());
         yield return ("Dynamics", [
             ("Dynamics", ["dynamics/enable", "dynamics/gain", "dynamics/attack", "dynamics/release"]),
             ("Compressor", ["dynamics/compthres", "dynamics/compratio"]),
