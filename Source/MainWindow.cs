@@ -311,6 +311,8 @@ internal sealed class MainWindow : Window
 /// <summary>One native Direct2D surface owns every visible control and label in the app.</summary>
 internal sealed class Direct2DHost : HwndHost, IDisposable
 {
+    private static readonly string[] ControlRoomNames = ["mainout", "mainoutb", "phones1", "phones2", "phones3", "phones4", "cuechan", "externalin", "dimreduction", "recallvolume", "mainmono", "dim", "talkback", "linkab", "speakerb", "mutefx", "recall"];
+    private const int ControlRoomLeftColumnRows = 10;
     private sealed record FaderRouteSnapshot(KeyValuePair<string, double>[] Routes, double PreviousMaximumDb);
     private readonly record struct SettingsLayout(
         float PanelX, float PanelY, float PanelWidth, float PanelHeight,
@@ -326,6 +328,7 @@ internal sealed class Direct2DHost : HwndHost, IDisposable
     private const uint IDC_ARROW = 32512;
     private const int SW_SHOW = 5;
     private const float StripWidth = 104, MixerRowHeight = 312;
+    private const float SettingsEditorWidth = 240, EqEditorWidth = 260, DynamicsEditorWidth = 240;
     private const float MixerRowsHeight = 3 * MixerRowHeight;
     private const float MixerStartY = 72;
     private const float LogY = MixerStartY + MixerRowsHeight;
@@ -338,10 +341,20 @@ internal sealed class Direct2DHost : HwndHost, IDisposable
     private const float RightColumnRequiredWidth = 3 * KnobCellWidth + 2 * KnobCellGap + 20;
     private const float RightPaneInset = 8, RightScrollWidth = 10;
     private const float RightPaneWidth = 2 * RightColumnRequiredWidth + RightColumnGap + 24 + 2 * RightPaneInset;
-    private const float RightReverbHeight = 432, RightEchoHeight = 254;
-    private const float RightControlRoomOffset = 452, RightRecorderOffset = 270;
-    private const float RightSnapshotsOffset = 340, RightSnapshotsHeight = 218, RightGroupsOffset = 566, RightGroupsHeight = 184;
-    private const float RightContentHeight = RightControlRoomOffset + 372 + 2;
+    private const float RightPanelGap = 8, RightPanelBottomPadding = 12;
+    private const float RightKnobGridTop = 58, RightCompactContentTop = 28;
+    private const float ControlRoomContentTop = 28, ControlRoomRoutePitch = 24, ControlRoomLevelPitch = 58, ControlRoomTogglePitch = 44;
+    private const float RightReverbHeight = RightKnobGridTop + 3 * 92 + 86 + RightPanelBottomPadding;
+    private const float RightEchoHeight = RightKnobGridTop + 1 * 92 + 86 + RightPanelBottomPadding;
+    private const float RightControlRoomOffset = RightReverbHeight + RightPanelGap;
+    private const float RightControlRoomHeight = ControlRoomContentTop + 8 * ControlRoomRoutePitch + 2 * ControlRoomLevelPitch + RightPanelBottomPadding;
+    private const float RightRecorderOffset = RightEchoHeight + RightPanelGap;
+    private const float RightRecorderHeight = RightCompactContentTop + 22 + 2 + RightPanelBottomPadding;
+    private const float RightSnapshotsOffset = RightRecorderOffset + RightRecorderHeight + RightPanelGap;
+    private const float RightSnapshotsHeight = RightCompactContentTop + 7 * 26 + 20 + 2 + RightPanelBottomPadding;
+    private const float RightGroupsOffset = RightSnapshotsOffset + RightSnapshotsHeight + RightPanelGap;
+    private const float RightGroupsHeight = RightCompactContentTop + 146 + 20 + 2 + RightPanelBottomPadding;
+    private const float RightContentHeight = RightGroupsOffset + RightGroupsHeight + 2;
     private float RightViewportHeight => MixerRowsHeight - 2 * RightPaneInset;
     private float RightScrollRange => Math.Max(0, RightContentHeight - RightViewportHeight);
     private const int TimerId = 1;
@@ -427,11 +440,21 @@ internal sealed class Direct2DHost : HwndHost, IDisposable
     private IntPtr hwnd, topWindow;
     private DeviceProfile active;
     private DeviceProfile connectionPage;
-    private ChannelEditorWindow channelEditor;
+    private bool channelEditorOpen;
+    private bool controlRoomTalkPressed;
+    private string channelEditorBus = "", channelEditorName = "", channelEditorView = "";
+    private int channelEditorChannel = -1;
+    private float ChannelEditorWidth => channelEditorView switch
+    {
+        "EQ" or "Room EQ" => EqEditorWidth,
+        "Dynamics" => DynamicsEditorWidth,
+        _ => SettingsEditorWidth
+    };
     private string selectedTab = "";
     private string learnTarget = "";
     private bool learning, logCollapsed = true, dirty = true, dragging, draggingHorizontal, draggingVertical, settingsTab, connectionMenuOpen;
-    private int connectionMenuOffset;
+    private int connectionMenuOffset, controlRoomMenuOffset;
+    private string controlRoomMenuName = "";
     private string editingField = "", editingText = "";
     private int dragBus = -1, dragChannel = -1;
     private string dragControl = "";
@@ -448,11 +471,12 @@ internal sealed class Direct2DHost : HwndHost, IDisposable
     private float dragStartY;
     private string dragKnobAddress = "";
     private double dragKnobStartValue;
+    private double dragKnobMinimum, dragKnobMaximum = 1;
     private int statusChannelMaxIn = -1, statusChannelMaxPb = -1, statusChannelMaxOut = -1;
     private DateTime lastMixRefreshUtc = DateTime.MinValue;
     private string status = "Waiting for TotalMix OSC";
     // Graphite and smoked steel surfaces, with quiet teal states and a small amber focus color.
-    private readonly Color4 bg = new(.055f, .067f, .071f, 1), panel = new(.095f, .112f, .12f, 1), strip = new(.15f, .176f, .184f, 1), head = new(.218f, .25f, .257f, 1), text = new(.89f, .91f, .89f, 1), muted = new(.49f, .59f, .60f, 1), accent = new(.83f, .51f, .25f, 1), on = new(.075f, .35f, .41f, 1), green = new(.34f, .69f, .47f, 1), orange = new(.88f, .39f, .24f, 1), black = new(.035f, .043f, .046f, 1);
+    private readonly Color4 bg = new(.035f, .043f, .048f, 1), panel = new(.078f, .092f, .10f, 1), strip = new(.135f, .153f, .16f, 1), head = new(.20f, .22f, .225f, 1), text = new(.91f, .92f, .90f, 1), muted = new(.50f, .59f, .61f, 1), accent = new(.91f, .49f, .20f, 1), on = new(.08f, .29f, .34f, 1), green = new(.28f, .69f, .44f, 1), orange = new(.92f, .36f, .18f, 1), black = new(.025f, .031f, .034f, 1);
 
     public Direct2DHost(MainWindow owner)
     {
@@ -532,11 +556,12 @@ internal sealed class Direct2DHost : HwndHost, IDisposable
             case WM_RBUTTONDOWN: host.PointerDown(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam), true); SetCapture(window); return IntPtr.Zero;
             case WM_MOUSEMOVE: host.PointerMove(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)); return IntPtr.Zero;
             case WM_LBUTTONUP: host.PointerUp(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)); ReleaseCapture(); return IntPtr.Zero;
+            case 0x0205: host.PointerUp(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)); ReleaseCapture(); return IntPtr.Zero;
             case WM_MOUSEWHEEL: host.Wheel(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam), GET_WHEEL_DELTA_WPARAM(wParam)); return IntPtr.Zero;
             case WM_CHAR: host.HandleChar((char)wParam); return IntPtr.Zero;
             case WM_KEYDOWN:
                 if ((int)wParam == 0x0d) host.CommitField();
-                else if ((int)wParam == 0x1b) { if (host.connectionMenuOpen) host.connectionMenuOpen = false; else { host.editingField = ""; host.editingText = ""; } host.Invalidate(); }
+                else if ((int)wParam == 0x1b) { if (host.connectionMenuOpen) host.connectionMenuOpen = false; else if (host.controlRoomMenuName.Length > 0) host.controlRoomMenuName = ""; else { host.editingField = ""; host.editingText = ""; } host.Invalidate(); }
                 else if ((int)wParam == 0x71) host.BeginRenameActivePage(); // F2
                 return IntPtr.Zero;
         }
@@ -749,6 +774,7 @@ internal sealed class Direct2DHost : HwndHost, IDisposable
         string[] buses = ["input", "playback", "output"];
         string[] titles = ["HARDWARE INPUTS", "SOFTWARE PLAYBACK", "HARDWARE OUTPUTS"];
         var channels = VisibleChannels(bus);
+        int editorSlot = channelEditorOpen && channelEditorBus == buses[bus] ? channels.IndexOf(channelEditorChannel) : -1;
         float w = mixerWidth;
         Fill(8, y, w, MixerRowHeight - 8, panel);
         Stroke(8, y, w, MixerRowHeight - 8, new(.26f, .31f, .32f, 1));
@@ -760,12 +786,19 @@ internal sealed class Direct2DHost : HwndHost, IDisposable
         for (int slot = 0; slot < channels.Count; slot++)
         {
             int channel = channels[slot];
-            float x = 16 + slot * StripWidth - horizontalScroll[bus];
-            if (x + StripWidth < 12 || x > w + 12) continue;
-            DrawChannel(buses[bus], channel, x, top + 3, StripWidth - 5, stripHeight - 8);
+            float x = 16 + slot * StripWidth + (editorSlot >= 0 && slot > editorSlot ? ChannelEditorWidth : 0) - horizontalScroll[bus];
+            if (x + StripWidth >= 12 && x <= w + 12)
+                DrawChannel(buses[bus], channel, x, top + 3, StripWidth - 5, stripHeight - 8);
+            if (slot == editorSlot)
+            {
+                float editorX = x + StripWidth;
+                if (editorX + ChannelEditorWidth >= 12 && editorX <= w + 12)
+                    DrawChannelEditor(editorX, top + 3, ChannelEditorWidth, stripHeight - 8);
+            }
         }
         target.PopAxisAlignedClip();
-        DrawHorizontalBar(12, y + MixerRowHeight - 25, w - 8, 13, bus, channels.Count * StripWidth, horizontalScroll[bus]);
+        float contentWidth = channels.Count * StripWidth + (editorSlot >= 0 ? ChannelEditorWidth : 0);
+        DrawHorizontalBar(12, y + MixerRowHeight - 25, w - 8, 13, bus, contentWidth, horizontalScroll[bus]);
     }
 
     private List<int> VisibleChannels(int bus)
@@ -788,8 +821,10 @@ internal sealed class Direct2DHost : HwndHost, IDisposable
     {
         string key = ChannelKey(bus, channel);
         Fill(x, y, width, height, strip);
-        Stroke(x, y, width, height, new(.29f, .34f, .35f, 1));
-        Fill(x + 1, y + 1, width - 2, 2, new(.40f, .45f, .44f, 1));
+        Fill(x + 1, y + 1, width - 2, 1, new(.42f, .46f, .45f, 1));
+        Fill(x + 1, y + 2, 2, height - 4, new(.22f, .25f, .255f, 1));
+        Fill(x + width - 3, y + 2, 2, height - 4, new(.075f, .088f, .092f, 1));
+        Stroke(x, y, width, height, new(.30f, .35f, .36f, 1));
         string title = channelNames.GetValueOrDefault($"/{bus}/{channel}/name", $"{bus} {channel + 1}");
         Button(x + 4, y + 4, width - 8, 22, title, false, false, 11);
         double pan = Num($"/{bus}/{channel}/balpan", 0);
@@ -798,8 +833,10 @@ internal sealed class Direct2DHost : HwndHost, IDisposable
         float msWidth = 30, msGap = 8, msX = x + (width - 2 * msWidth - msGap) / 2;
         Button(msX, y + 66, msWidth, 23, "M", mute, IsMapped(bus, channel, "mute"), 12);
         Button(msX + msWidth + msGap, y + 66, msWidth, 23, "S", solo, IsMapped(bus, channel, "solo"), 12);
-        float faderTop = y + 96, faderBottom = y + height - 35, faderX = x + 29;
-        Line(faderX, faderTop, faderX, faderBottom, black, 7);
+        float faderTop = y + 92, faderBottom = y + height - 32, faderX = x + 29;
+        Fill(faderX - 5, faderTop - 1, 10, faderBottom - faderTop + 2, black);
+        Line(faderX - 2, faderTop, faderX - 2, faderBottom, new(.16f, .18f, .18f, 1), 1);
+        Line(faderX + 2, faderTop, faderX + 2, faderBottom, new(.055f, .063f, .064f, 1), 1);
         for (int tickDb = -60; tickDb <= 0; tickDb += 20)
         {
             float ty = FaderY(Num($"/{bus}/{channel}/volume", 0), faderTop, faderBottom);
@@ -809,14 +846,22 @@ internal sealed class Direct2DHost : HwndHost, IDisposable
         }
         double db = ChannelDb(bus, channel);
         float thumbY = FaderY(db, faderTop, faderBottom);
-        Fill(faderX - 12, thumbY - 6, 25, 12, new(.69f, .73f, .70f, 1));
-        Line(faderX - 10, thumbY - 4, faderX + 10, thumbY - 4, new(.90f, .91f, .86f, 1), 1);
-        Stroke(faderX - 12, thumbY - 6, 25, 12, black);
+        // Layered metal cap: dark shadow, bright top lip, brushed center, and lower bevel.
+        Fill(faderX - 13, thumbY - 7, 27, 15, black);
+        Fill(faderX - 12, thumbY - 6, 25, 12, new(.43f, .49f, .49f, 1));
+        Fill(faderX - 11, thumbY - 5, 23, 3, new(.78f, .82f, .80f, 1));
+        Fill(faderX - 11, thumbY - 2, 23, 5, new(.60f, .66f, .65f, 1));
+        Line(faderX - 10, thumbY + 3, faderX + 10, thumbY + 3, new(.37f, .42f, .42f, 1), 1);
+        Stroke(faderX - 12, thumbY - 6, 25, 12, new(.025f, .03f, .031f, 1));
         if (IsMapped(bus, channel, "faderlin")) Stroke(faderX - 18, faderTop - 4, 36, faderBottom - faderTop + 8, green, 3);
         float buttonsX = x + width - 39;
-        Button(buttonsX, faderTop + 1, 25, 25, "⚙", false, IsMapped(bus, channel, "details"), 11);
-        Button(buttonsX, faderTop + 31, 25, 25, "EQ", false, IsMapped(bus, channel, "eq"), 9);
-        Button(buttonsX, faderTop + 61, 25, 25, "D", false, IsMapped(bus, channel, "dynamics"), 10);
+        bool editorSelected = channelEditorOpen && channelEditorBus == bus && channelEditorChannel == channel;
+        Button(buttonsX, faderTop + 1, 25, 25, "⚙", editorSelected && channelEditorView == "Settings", IsMapped(bus, channel, "details"), 11);
+        if (bus != "playback")
+        {
+            Button(buttonsX, faderTop + 31, 25, 25, "EQ", editorSelected && (channelEditorView is "EQ" or "Room EQ"), IsMapped(bus, channel, "eq"), 9);
+            Button(buttonsX, faderTop + 61, 25, 25, "D", editorSelected && channelEditorView == "Dynamics", IsMapped(bus, channel, "dynamics"), 10);
+        }
         Fill(x + 5, y + height - 24, width - 10, 20, new(.105f, .12f, .12f, 1));
         Text(FaderDbText(db), x + 5, y + height - 24, width - 10, 20, 11, text, true, true);
         string meterAddress = $"/level/{bus}/{channel}";
@@ -834,16 +879,25 @@ internal sealed class Direct2DHost : HwndHost, IDisposable
 
     private void DrawPan(float x, float y, float size, double value, bool learned)
     {
-        float cx = x + size / 2, cy = y + size / 2, r = size / 2 - 2;
-        if (learned) target.DrawEllipse(new Ellipse(new System.Numerics.Vector2(cx, cy), r + 3, r + 3), Brush(green), 3);
-        target.DrawEllipse(new Ellipse(new System.Numerics.Vector2(cx, cy), r, r), Brush(new(.09f, .105f, .108f, 1)), 1.3f);
-        target.DrawEllipse(new Ellipse(new System.Numerics.Vector2(cx, cy), r - 2, r - 2), Brush(new(.34f, .39f, .39f, 1)), 1);
-        // Center pan is at 12 o'clock; hard left/right sweep down to each side.
-        double angle = Math.PI * 1.5 + Math.Clamp(value, -1d, 1d) * Math.PI * .75;
-        var end = new System.Numerics.Vector2(cx + (float)Math.Cos(angle) * (r - 4), cy + (float)Math.Sin(angle) * (r - 4));
-        Line(cx, cy, end.X, end.Y, new(.87f, .88f, .84f, 1), 2);
+        float cx = x + size / 2, cy = y + size / 2, r = size / 2 - 3;
+        const double start = Math.PI * .75, sweep = Math.PI * 1.5;
+        double normalized = (Math.Clamp(value, -1d, 1d) + 1) / 2;
+        if (learned) DrawArc(cx, cy, r + 3, start, sweep, green, 2.4f);
+        // Pan uses a stopped 7-to-5 o'clock arc, leaving a clear opening below.
+        DrawArc(cx, cy, r, start, sweep, black, 4.2f);
+        DrawArc(cx, cy, r, start, sweep, new(.55f, .62f, .62f, 1), 1.4f);
+        foreach (double tick in new[] { 0d, .5d, 1d })
+        {
+            double tickAngle = start + sweep * tick;
+            float ix = cx + (float)Math.Cos(tickAngle) * (r - 3), iy = cy + (float)Math.Sin(tickAngle) * (r - 3);
+            float ox = cx + (float)Math.Cos(tickAngle) * (r + 2), oy = cy + (float)Math.Sin(tickAngle) * (r + 2);
+            Line(ix, iy, ox, oy, tick == .5 ? text : muted, tick == .5 ? 1.3f : 1);
+        }
+        double angle = start + sweep * normalized;
+        var end = new System.Numerics.Vector2(cx + (float)Math.Cos(angle) * r, cy + (float)Math.Sin(angle) * r);
+        target.FillEllipse(new Ellipse(end, 2.2f, 2.2f), Brush(accent));
         string label = Math.Abs(value) < .005 ? "C" : $"{(value < 0 ? "L" : "R")}{Math.Round(Math.Abs(value) * 100):0}";
-        Text(label, x, y + 13, size, 22, 12, text, true, true);
+        Text(label, x, y + 10, size, 18, 10, text, true, true);
     }
 
     private void DrawHorizontalBar(float x, float y, float width, float height, int bus, float contentWidth, float offset)
@@ -867,25 +921,336 @@ internal sealed class Direct2DHost : HwndHost, IDisposable
         target.PushAxisAlignedClip(new RawRectF(paneX, y + RightPaneInset, x + width - RightPaneInset - RightScrollWidth - 6, y + height - RightPaneInset), AntialiasMode.Aliased);
         float gap = RightColumnGap, cellW = (paneContentWidth - gap) / 2;
         GroupBox(paneX, contentY, cellW, RightReverbHeight, "Reverb");
-        Button(paneX + 10, contentY + 28, 82, 24, "Enable", Bool("/reverb/enable"), false, 11);
-        DrawKnobGrid(paneX + 10, contentY + 70, cellW - 20, ["predelay", "roomscale", "lowcut", "highcut", "attack", "hold", "release", "time", "highdamp", "smooth", "volume", "width"]);
+        Button(paneX + 10, contentY + 28, 68, 22, "Enable", Bool("/reverb/enable"), false, 10);
+        DrawKnobGrid(paneX + 10, contentY + RightKnobGridTop, cellW - 20, ["predelay", "roomscale", "lowcut", "highcut", "attack", "hold", "release", "time", "highdamp", "smooth", "volume", "width"]);
+        float fxEchoX = paneX + cellW + gap;
+        GroupBox(fxEchoX, contentY, cellW, RightEchoHeight, "Echo");
+        Button(fxEchoX + 10, contentY + 28, 68, 22, "Enable", Bool("/echo/enable"), false, 10);
+        DrawKnobGrid(fxEchoX + 10, contentY + RightKnobGridTop, cellW - 20, ["delay", "feedback", "highcut", "width", "volume"]);
         float echoX = paneX + cellW + gap;
-        GroupBox(echoX, contentY, cellW, RightEchoHeight, "Echo");
-        Button(echoX + 10, contentY + 28, 82, 24, "Enable", Bool("/echo/enable"), false, 11);
-        DrawKnobGrid(echoX + 10, contentY + 70, cellW - 20, ["delay", "feedback", "highcut", "width", "volume"]);
 
-        GroupBox(paneX, contentY + RightControlRoomOffset, cellW, 372, "Control Room");
+        GroupBox(paneX, contentY + RightControlRoomOffset, cellW, RightControlRoomHeight, "Control Room");
         DrawControlRoom(paneX + 10, contentY + RightControlRoomOffset + 28, cellW - 20);
-        GroupBox(echoX, contentY + RightRecorderOffset, cellW, 62, "DUREC recorder");
-        DrawRecorder(echoX + 10, contentY + RightRecorderOffset + 25, cellW - 20);
+        GroupBox(echoX, contentY + RightRecorderOffset, cellW, RightRecorderHeight, "DUREC recorder");
+        DrawRecorder(echoX + 10, contentY + RightRecorderOffset + RightCompactContentTop, cellW - 20);
         GroupBox(echoX, contentY + RightSnapshotsOffset, cellW, RightSnapshotsHeight, "Snapshots");
-        DrawSnapshots(echoX + 10, contentY + RightSnapshotsOffset + 30, cellW - 20);
+        DrawSnapshots(echoX + 10, contentY + RightSnapshotsOffset + RightCompactContentTop, cellW - 20);
         GroupBox(echoX, contentY + RightGroupsOffset, cellW, RightGroupsHeight, "Groups");
-        DrawGroups(echoX + 10, contentY + RightGroupsOffset + 30, cellW - 20);
+        DrawGroups(echoX + 10, contentY + RightGroupsOffset + RightCompactContentTop, cellW - 20);
+        DrawControlRoomRouteMenu(paneX, contentY, cellW);
         target.PopAxisAlignedClip();
         DrawVerticalScroll(x + width - RightPaneInset - RightScrollWidth, y + RightPaneInset, RightViewportHeight, RightContentHeight);
         target.PopAxisAlignedClip();
     }
+
+    // Show one channel editor at a time, directly beside its channel strip.
+    private void DrawChannelEditor(float x, float y, float width, float height)
+    {
+        string title = channelEditorView switch { "Room EQ" => "EQ · Room EQ", "EQ" => "EQ", "Dynamics" => "Dynamics", _ => "Settings" };
+        GroupBox(x, y, width, height, title);
+        if (channelEditorView == "EQ" || channelEditorView == "Room EQ")
+            DrawChannelEq(x + 6, y + 23, width - 12, height - 29);
+        else if (channelEditorView == "Dynamics")
+            DrawChannelDynamics(x + 6, y + 23, width - 12, height - 29);
+        else
+            DrawChannelSettings(x + 6, y + 23, width - 12, height - 29);
+    }
+
+    private string ChannelAddress(string parameter) => $"/{channelEditorBus}/{channelEditorChannel}/{parameter}";
+
+    private string[] ChannelSettingsParameters()
+    {
+        string[] candidates = channelEditorBus switch
+        {
+            "input" => ["gain", "48v", "instrument", "pad", "autoset", "fxsend", "msproc", "phase", "width", "pfl", "delay", "color", "stereo"],
+            "playback" => ["playchan", "fxsend", "msproc", "phase", "width", "pfl", "delay", "color", "stereo"],
+            _ => ["reflevel", "fxreturn", "crossfeed", "loopback", "talkbacksel", "phase", "width", "delay", "color", "stereo"]
+        };
+        bool stereo = Bool(ChannelAddress("stereo"));
+        return candidates.Where(parameter =>
+            (parameter == "stereo" || values.ContainsKey(ChannelAddress(parameter))) &&
+            (stereo || parameter is not ("width" or "msproc")) &&
+            (channelEditorBus != "output" || parameter != "pfl")).ToArray();
+    }
+
+    private static bool IsChannelToggle(string parameter) => parameter is "48v" or "instrument" or "pad" or "autoset" or "msproc" or "phase" or "pfl" or "stereo" or "loopback" or "crossfeed" or "talkbacksel";
+    private static bool IsChannelDial(string parameter) => parameter is "gain" or "fxsend" or "fxreturn" or "width";
+
+    private void ChannelDialRange(string parameter, out double minimum, out double maximum)
+    {
+        (minimum, maximum) = parameter switch
+        {
+            "gain" => (0, 65),
+            "fxsend" => (-65, 0),
+            "fxreturn" => (-65, 6),
+            _ => (0, 1)
+        };
+    }
+
+    private string ChannelSettingValue(string parameter)
+    {
+        string address = ChannelAddress(parameter);
+        if (!values.TryGetValue(address, out object raw)) return "—";
+        double value = Convert.ToDouble(raw, System.Globalization.CultureInfo.InvariantCulture);
+        return parameter switch
+        {
+            "width" => $"{value:+0.00;-0.00;0.00}",
+            "fxsend" or "fxreturn" => double.IsNegativeInfinity(value) || value <= -64.8 ? "−∞ dB" : $"{value:+0.0;-0.0;0.0} dB",
+            "gain" => $"{value:0.0} dB",
+            "delay" => $"{value:0.##} ms",
+            "color" => $"Color {value:0}",
+            "reflevel" => $"Ref {value:0}",
+            "playchan" => $"Ch {value:0}",
+            _ => Convert.ToString(raw, System.Globalization.CultureInfo.InvariantCulture) ?? "—"
+        };
+    }
+
+    private void DrawChannelSettings(float x, float y, float width, float height)
+    {
+        var parameters = ChannelSettingsParameters();
+        if (parameters.Length == 0) { Text("No controls reported for this channel", x, y, width, 28, 8, muted); return; }
+        int rows = (parameters.Length + 1) / 2;
+        float gap = 4, cellW = (width - gap) / 2, rowH = Math.Min(42, (height - gap * (rows - 1)) / rows);
+        for (int i = 0; i < parameters.Length; i++)
+        {
+            string param = parameters[i], address = ChannelAddress(param);
+            int col = i / rows, row = i % rows;
+            float cellX = x + col * (cellW + gap), rowY = y + row * (rowH + gap);
+            bool toggle = IsChannelToggle(param);
+            string binding = $"{channelEditorBus}:{channelEditorChannel}:{param}";
+            Fill(cellX, rowY, cellW, rowH, new(.085f, .101f, .108f, 1));
+            Fill(cellX + 1, rowY + 1, cellW - 2, 1, new(.24f, .29f, .30f, 1));
+            Stroke(cellX, rowY, cellW, rowH, new(.25f, .30f, .31f, 1));
+            if (IsMapped(channelEditorBus, channelEditorChannel, param) || (learning && learnTarget == binding))
+                Stroke(cellX, rowY, cellW, rowH, learning && learnTarget == binding ? accent : green, 1.5f);
+            Text(ChannelParamLabel(param), cellX + 5, rowY + 1, cellW - 10, 12, 7.4f, muted, false, true);
+            if (toggle)
+            {
+                Button(cellX + cellW - 31, rowY + (rowH - 16) / 2, 26, 16, Bool(address) ? "ON" : "OFF", Bool(address), false, 6.5f);
+            }
+            else if (IsChannelDial(param))
+            {
+                ChannelDialRange(param, out double min, out double max);
+                double rawValue = Num(address, min);
+                double normalized = double.IsNegativeInfinity(rawValue) ? 0 : Math.Clamp((rawValue - min) / (max - min), 0, 1);
+                float dialX = cellX + 6, dialY = rowY + 13, dialW = cellW - 12;
+                DrawSmallSettingDial(dialX, dialY, dialW, rowH - 14, normalized, ChannelSettingValue(param), param, accent);
+            }
+            else
+            {
+                string value = editingField == "channelParam:" + address ? editingText : ChannelSettingValue(param);
+                Fill(cellX + 5, rowY + rowH - 20, cellW - 10, 16, black);
+                Stroke(cellX + 5, rowY + rowH - 20, cellW - 10, 16, editingField == "channelParam:" + address ? accent : new(.31f, .36f, .37f, 1));
+                Text(value, cellX + 8, rowY + rowH - 20, cellW - 16, 16, 7, text);
+            }
+        }
+    }
+
+    private void DrawSmallSettingDial(float x, float y, float width, float height, double value, string readout, string parameter, Color4 tint)
+    {
+        float cx = x + 10, cy = y + Math.Max(9, (height - 2) / 2), radius = 7;
+        target.FillEllipse(new Ellipse(new System.Numerics.Vector2(cx + 1, cy + 1), radius + 2, radius + 2), Brush(black));
+        target.FillEllipse(new Ellipse(new System.Numerics.Vector2(cx, cy), radius + 1, radius + 1), Brush(new(.30f, .35f, .36f, 1)));
+        target.FillEllipse(new Ellipse(new System.Numerics.Vector2(cx, cy), radius - 1, radius - 1), Brush(new(.08f, .10f, .105f, 1)));
+        const double start = Math.PI * .75, sweep = Math.PI * 1.5;
+        DrawArc(cx, cy, radius, start, sweep, muted, 1.4f);
+        DrawArc(cx, cy, radius, start, sweep * Math.Clamp(value, 0, 1), tint, 1.7f);
+        double angle = start + sweep * Math.Clamp(value, 0, 1);
+        target.FillEllipse(new Ellipse(new System.Numerics.Vector2(cx + (float)Math.Cos(angle) * (radius - 2), cy + (float)Math.Sin(angle) * (radius - 2)), 1.6f, 1.6f), Brush(text));
+        Text(readout, x + 23, y, width - 23, height, 7, text, false, true);
+    }
+
+    private static string ChannelParamLabel(string p) => p switch
+    {
+        "48v" => "48 V", "msproc" => "M/S", "pfl" => "PFL", "reflevel" => "Ref level", "fxreturn" => "FX return",
+        "fxsend" => "Send FX", "talkbacksel" => "Talkback", "playchan" => "Play ch", "autoset" => "AutoSet",
+        "width" => "Width", "crossfeed" => "Crossfeed", _ => p
+    };
+
+    private string ChannelValueText(string address) => values.TryGetValue(address, out object value)
+        ? Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture) ?? "—" : "—";
+
+    private void DrawChannelEq(float x, float y, float width, float height)
+    {
+        bool roomEqView = channelEditorBus == "output" && channelEditorView == "Room EQ";
+        Button(x, y, 44, 18, "EQ", !roomEqView, false, 8);
+        if (channelEditorBus == "output") Button(x + 48, y, Math.Min(72, width - 48), 18, "Room EQ", roomEqView, false, 8);
+        if (roomEqView) { DrawRoomEq(x, y + 29, width, height - 29); return; }
+        bool enabled = Bool(ChannelAddress("eq/enable"));
+        Button(x + 132, y, 48, 18, "On", enabled, false, 8);
+        float gx = x + 3, gy = y + 22, gw = width - 6, gh = 39;
+        Fill(gx, gy, gw, gh, new(.035f, .045f, .049f, 1));
+        Stroke(gx, gy, gw, gh, new(.25f, .30f, .31f, 1));
+        for (int i = 1; i < 4; i++) Line(gx + 1, gy + gh * i / 4, gx + gw - 1, gy + gh * i / 4, new(.17f, .21f, .22f, 1), 1);
+        for (int i = 1; i < 5; i++) Line(gx + gw * i / 5, gy + 1, gx + gw * i / 5, gy + gh - 1, new(.17f, .21f, .22f, 1), 1);
+        float baseline = gy + gh * .52f, prevX = gx, prevY = baseline;
+        Color4[] bandColors = [new(.95f, .29f, .27f, 1), new(.25f, .82f, .38f, 1), new(.13f, .62f, .96f, 1)];
+        for (int s = 1; s <= 48; s++)
+        {
+            float nx = gx + gw * s / 48, ny = baseline;
+            double lowCutFreq = Math.Clamp(Num(ChannelAddress("lowcut/freq"), .25), 0, 1);
+            if (Bool(ChannelAddress("lowcut/enable")))
+            {
+                double pos = s / 48d;
+                ny += pos < lowCutFreq ? gh * .45f : (float)(gh * .45 * Math.Exp(-(pos - lowCutFreq) * 13));
+            }
+            foreach (int b in Enumerable.Range(1, 3))
+            {
+                double gain = Num(ChannelAddress($"eq/band{b}gain"), .5);
+                double freq = Num(ChannelAddress($"eq/band{b}freq"), b * .25);
+                double q = Math.Max(.08, Num(ChannelAddress($"eq/band{b}q"), .5));
+                double dist = (s / 48d - freq) * 6;
+                ny -= (float)((gain - .5) * gh * .75 * Math.Exp(-dist * dist / q));
+            }
+            if (s == 1) { prevX = gx; prevY = ny; }
+            Line(prevX, prevY, nx, ny, new(.04f, .10f, .12f, 1), 4);
+            Line(prevX, prevY, nx, ny, enabled ? new(.17f, .76f, .82f, 1) : muted, 1.6f);
+            prevX = nx; prevY = ny;
+        }
+        Text("20", gx + 2, gy + gh - 10, 24, 9, 7, muted);
+        Text("1k", gx + gw * .47f, gy + gh - 10, 24, 9, 7, muted, true);
+        Text("20k", gx + gw - 28, gy + gh - 10, 25, 9, 7, muted, true);
+
+        float bandsY = gy + gh + 4, cellW = (width - 9) / 4, bandH = Math.Max(1, y + height - bandsY - 2);
+        for (int band = 1; band <= 3; band++)
+        {
+            float bx = x + (band - 1) * (cellW + 3);
+            Fill(bx + 1, bandsY, cellW - 3, bandH, new(.105f, .122f, .128f, 1));
+            Fill(bx + 1, bandsY, cellW - 3, 2, bandColors[band - 1]);
+            Text($"BAND {band}", bx + 3, bandsY + 3, cellW - 6, 13, 7, bandColors[band - 1], true, true);
+            if (band is 1 or 3)
+            {
+                string typeParam = $"eq/band{band}type";
+                int type = Math.Clamp((int)Math.Round(Num(ChannelAddress(typeParam), 1)), 0, 2);
+                string typeName = band == 1 ? new[] { "Shelf", "Bell", "HP" }[type] : new[] { "Bell", "Shelf", "LP" }[type];
+                Button(bx + 3, bandsY + 18, cellW - 9, 15, typeName, false, false, 6.2f);
+            }
+            string[] parts = ["gain", "freq", "q"], marks = ["G", "F", "Q"];
+            for (int row = 0; row < 3; row++)
+                DrawChannelKnob(bx + 2, bandsY + 35 + row * 39, cellW - 7, $"eq/band{band}{parts[row]}", marks[row], bandColors[band - 1], true);
+        }
+
+        float lowX = x + 3 * (cellW + 3);
+        Fill(lowX + 1, bandsY, cellW - 3, bandH, new(.09f, .105f, .11f, 1));
+        Stroke(lowX + 1, bandsY, cellW - 3, bandH, new(.31f, .37f, .37f, 1));
+        Fill(lowX + 1, bandsY, 2, bandH, Bool(ChannelAddress("lowcut/enable")) ? accent : new(.27f, .32f, .33f, 1));
+        Text("LOW CUT", lowX + 4, bandsY + 3, cellW - 8, 14, 7, muted, false, true);
+        Button(lowX + 5, bandsY + 18, cellW - 12, 15, Bool(ChannelAddress("lowcut/enable")) ? "ON" : "OFF", Bool(ChannelAddress("lowcut/enable")), false, 6.5f);
+        DrawChannelKnob(lowX + 2, bandsY + 39, cellW - 7, "lowcut/freq", "cutoff", accent, true);
+        DrawChannelKnob(lowX + 2, bandsY + 86, cellW - 7, "lowcut/slope", "slope", accent, true);
+    }
+
+    private void DrawBandParameter(float x, float y, float width, string parameter, string mark, Color4 tint)
+    {
+        double value = Math.Clamp(Num(ChannelAddress(parameter), .5), 0, 1);
+        float cx = x + 10, cy = y + 9, radius = 7;
+        DrawArc(cx, cy, radius, Math.PI * .75, Math.PI * 1.5, new(.30f, .36f, .37f, 1), 1.8f);
+        DrawArc(cx, cy, radius, Math.PI * .75, Math.PI * 1.5 * value, tint, 1.8f);
+        string binding = $"{channelEditorBus}:{channelEditorChannel}:{parameter}";
+        if (IsMapped(channelEditorBus, channelEditorChannel, parameter) || (learning && learnTarget == binding))
+            Stroke(x + 1, y, width - 2, 19, learning && learnTarget == binding ? accent : green, 1);
+        Text(mark, x + 20, y, 11, 18, 7, muted, false, true);
+        Text(FormatChannelKnob(parameter, value), x + 31, y, width - 32, 18, 7, text);
+    }
+
+    private bool TryBandParameterHit(float x, float y, float left, float top, float width, string parameter, float sceneY, bool remove)
+    {
+        if (x < left || x > left + width || y < top || y > top + 19) return false;
+        if (learning) { SelectChannelLearn(parameter, remove); return true; }
+        dragKnobAddress = ChannelAddress(parameter);
+        dragKnobStartValue = Math.Clamp(Num(dragKnobAddress, .5), 0d, 1d);
+        dragStartY = sceneY; dragControl = "channelKnob"; dragging = true;
+        return true;
+    }
+
+    private void DrawMiniValue(float x, float y, float width, string parameter, string unit)
+    {
+        string address = ChannelAddress(parameter);
+        string value = editingField == "channelParam:" + address ? editingText : ChannelValueText(address);
+        Fill(x, y, width, 15, black);
+        string binding = $"{channelEditorBus}:{channelEditorChannel}:{parameter}";
+        bool mapped = IsMapped(channelEditorBus, channelEditorChannel, parameter) || (learning && learnTarget == binding);
+        Stroke(x, y, width, 15, editingField == "channelParam:" + address ? accent : mapped ? (learning && learnTarget == binding ? accent : green) : new(.28f, .33f, .34f, 1));
+        Text($"{value} {unit}", x + 2, y, width - 4, 15, 7, text);
+    }
+
+    private void DrawRoomEq(float x, float y, float width, float height)
+    {
+        Button(x, y, 70, 22, "Enable", Bool(ChannelAddress("roomeq/enable")), false, 9);
+        Text("9-band room correction", x + 76, y, width - 76, 22, 8.5f, muted);
+        float top = y + 30, gap = 4, cellW = (width - gap * 2) / 3, cellH = (height - 36) / 3;
+        for (int band = 1; band <= 9; band++)
+        {
+            int col = (band - 1) % 3, row = (band - 1) / 3;
+            float cx = x + col * (cellW + gap), cy = top + row * cellH;
+            Fill(cx, cy, cellW, cellH - 4, new(.11f, .13f, .135f, 1));
+            Fill(cx, cy, 3, cellH - 4, band switch { 1 or 2 or 3 => new(.95f, .31f, .27f, 1), 4 or 5 or 6 => new(.27f, .78f, .35f, 1), _ => new(.22f, .62f, .94f, 1) });
+            Text($"BAND {band}", cx + 7, cy + 2, cellW - 11, 15, 8, text, false, true);
+        foreach (var spec in new[] { ("G", "gain"), ("F", "freq"), ("Q", "q") })
+            {
+                int line = spec.Item1 switch { "G" => 0, "F" => 1, _ => 2 };
+                string address = ChannelAddress($"roomeq/band{band}{spec.Item2}");
+            float fy = cy + 14 + line * 12;
+            Text(spec.Item1, cx + 6, fy, 10, 11, 7, muted, true);
+                string value = editingField == "channelParam:" + address ? editingText : ChannelValueText(address);
+            Fill(cx + 18, fy, cellW - 22, 11, black);
+            Stroke(cx + 18, fy, cellW - 22, 11, editingField == "channelParam:" + address ? accent : new(.28f, .33f, .34f, 1));
+            Text(value, cx + 19, fy, cellW - 24, 11, 7, text);
+            }
+        }
+    }
+
+    private void DrawChannelDynamics(float x, float y, float width, float height)
+    {
+        Button(x, y, 58, 18, "Enable", Bool(ChannelAddress("dynamics/enable")), false, 8);
+        float graphX = x + 3, graphY = y + 23, graphW = width - 6, graphH = 38;
+        Fill(graphX, graphY, graphW, graphH, new(.07f, .085f, .09f, 1));
+        for (int i = 1; i < 4; i++) Line(graphX, graphY + graphH * i / 4, graphX + graphW, graphY + graphH * i / 4, new(.19f, .24f, .25f, 1), 1);
+        Line(graphX, graphY + graphH, graphX + graphW, graphY, new(.15f, .62f, .88f, 1), 2);
+        Text("INPUT / OUTPUT", graphX + 3, graphY + graphH - 10, graphW - 6, 9, 7, muted, true);
+        float rowY = graphY + graphH + 10, cellW = width / 3;
+        DrawChannelKnob(x, rowY, cellW, "dynamics/gain", "gain", new(.76f, .80f, .82f, 1), true);
+        DrawChannelKnob(x + cellW, rowY, cellW, "dynamics/attack", "attack", new(.76f, .80f, .82f, 1), true);
+        DrawChannelKnob(x + cellW * 2, rowY, cellW, "dynamics/release", "release", new(.76f, .80f, .82f, 1), true);
+        float compY = rowY + 42;
+        Text("COMPRESSOR", x, compY, width / 2, 12, 7.5f, new(.95f, .31f, .27f, 1), true, true);
+        Text("EXPANDER", x + width / 2, compY, width / 2, 12, 7.5f, new(.27f, .78f, .35f, 1), true, true);
+        DrawChannelKnob(x, compY + 11, width / 4, "dynamics/compthres", "thr", new(.95f, .31f, .27f, 1), true);
+        DrawChannelKnob(x + width / 4, compY + 11, width / 4, "dynamics/compratio", "ratio", new(.95f, .31f, .27f, 1), true);
+        DrawChannelKnob(x + width / 2, compY + 11, width / 4, "dynamics/expthres", "thr", new(.27f, .78f, .35f, 1), true);
+        DrawChannelKnob(x + width * .75f, compY + 11, width / 4, "dynamics/expratio", "ratio", new(.27f, .78f, .35f, 1), true);
+        float autoY = compY + 51;
+        bool autoEnabled = Bool(ChannelAddress("autolevel/enable"));
+        Button(x, autoY, Math.Min(88, width), 17, "Auto Level", autoEnabled, false, 8);
+        float autoCell = width / 3;
+        DrawChannelKnob(x, autoY + 17, autoCell, "autolevel/maxgain", "max gain", muted, true);
+        DrawChannelKnob(x + autoCell, autoY + 17, autoCell, "autolevel/headroom", "headroom", muted, true);
+        DrawChannelKnob(x + autoCell * 2, autoY + 17, autoCell, "autolevel/risetime", "rise time", muted, true);
+    }
+
+    private void DrawChannelKnob(float x, float y, float width, string parameter, string label, Color4 tint, bool compact = false)
+    {
+        string address = ChannelAddress(parameter);
+        double value = Math.Clamp(Num(address, .5), 0, 1);
+        float cx = x + width / 2, cy = y + (compact ? 13 : 23), radius = Math.Min(compact ? 10 : 18, Math.Max(compact ? 7 : 11, width * (compact ? .17f : .25f)));
+        DrawDialFace(cx, cy, radius, value, tint, compact ? 1.8f : 2.2f);
+        if (IsMapped(channelEditorBus, channelEditorChannel, parameter) || (learning && learnTarget == $"{channelEditorBus}:{channelEditorChannel}:{parameter}"))
+            Stroke(x + 1, y, width - 2, compact ? 39 : 64, learning && learnTarget == $"{channelEditorBus}:{channelEditorChannel}:{parameter}" ? accent : green, 1.5f);
+        Text(FormatChannelKnob(parameter, value), x, y + (compact ? 1 : 11), width, compact ? 17 : 23, compact ? 7.2f : 9, text, true, true);
+        Text(label, x, y + (compact ? 25 : 43), width, compact ? 13 : 20, compact ? 7 : 8.5f, muted, true);
+    }
+
+    private static string FormatChannelKnob(string parameter, double value) => parameter switch
+    {
+        var p when p.Contains("/gain", StringComparison.Ordinal) || p.EndsWith("/compthres", StringComparison.Ordinal) || p.EndsWith("/expthres", StringComparison.Ordinal) => $"{(value * 24 - 12):0.0} dB",
+        var p when p.Contains("/freq", StringComparison.Ordinal) => $"{20 * Math.Pow(1000, value):0} Hz",
+        var p when p.EndsWith("/q", StringComparison.Ordinal) => $"{.1 + value * 9.9:0.0}",
+        var p when p.EndsWith("/attack", StringComparison.Ordinal) || p.EndsWith("/release", StringComparison.Ordinal) => $"{value * 200:0} ms",
+        var p when p.EndsWith("/compratio", StringComparison.Ordinal) || p.EndsWith("/expratio", StringComparison.Ordinal) => $"{1 + value * 19:0.0}:1",
+        var p when p.EndsWith("/risetime", StringComparison.Ordinal) => $"{value * 5:0.00} s",
+        var p when p == "lowcut/slope" => $"{12 + Math.Round(value * 3) * 12:0} dB/oct",
+        _ => $"{value:0.00}"
+    };
 
     private void DrawKnobGrid(float x, float y, float width, string[] names)
     {
@@ -894,21 +1259,14 @@ internal sealed class Direct2DHost : HwndHost, IDisposable
         {
             int col = i % 3, line = i / 3;
             float cx = x + col * (cell + 4), cy = y + line * row;
-            Fill(cx, cy, cell, 86, new(.12f, .14f, .145f, 1));
-            Line(cx + 1, cy + 1, cx + cell - 1, cy + 1, new(.20f, .23f, .23f, 1), 1);
+            Fill(cx, cy, cell, 86, new(.105f, .12f, .127f, 1));
+            Fill(cx + 1, cy + 1, cell - 2, 1, new(.25f, .29f, .30f, 1));
+            Line(cx + 1, cy + 84, cx + cell - 1, cy + 84, black, 1);
             double value = Num($"/{(names[i] is "predelay" or "roomscale" or "lowcut" or "highcut" or "attack" or "hold" or "release" or "time" or "highdamp" or "smooth" ? "reverb" : "echo")}/{names[i]}", .5);
             float cx1 = cx + cell / 2, cy1 = cy + 34, r = 23;
-            // A real control dial has hard stops: 7 o'clock -> 12 o'clock -> 5 o'clock.
-            const double start = Math.PI * .75, sweep = Math.PI * 1.5;
-            DrawArc(cx1, cy1, r, start, sweep, new(.31f, .37f, .38f, 1), 3);
             double normalized = Math.Clamp(value, 0, 1);
-            DrawArc(cx1, cy1, r, start, sweep * normalized, accent, 3);
-            foreach (double end in new[] { start, start + sweep })
-                Line(cx1 + (float)Math.Cos(end) * (r - 3), cy1 + (float)Math.Sin(end) * (r - 3),
-                    cx1 + (float)Math.Cos(end) * (r + 2), cy1 + (float)Math.Sin(end) * (r + 2), text, 1.2f);
-            double angle = start + sweep * normalized;
-            float px = cx1 + (float)Math.Cos(angle) * (r - 6), py = cy1 + (float)Math.Sin(angle) * (r - 6);
-            target.DrawEllipse(new Ellipse(new System.Numerics.Vector2(px, py), 2.3f, 2.3f), Brush(text), 1);
+            // FX controls share the same metal cap and stopped arc as channel knobs.
+            DrawDialFace(cx1, cy1, r, normalized, accent, 2.8f);
             Text(FormatParam(value, names[i]), cx + 3, cy + 24, cell - 6, 20, 10, text, true, true);
             Text(names[i], cx + 3, cy + 60, cell - 6, 24, 10, muted, true);
         }
@@ -925,25 +1283,167 @@ internal sealed class Direct2DHost : HwndHost, IDisposable
         }
     }
 
+    // Shared TotalMix-style knob: a metal rim, recessed face, stopped arc and an outer pointer.
+    // Keep the value readout clear; the indicator sits on the rim instead of in the center.
+    private void DrawDialFace(float cx, float cy, float radius, double normalized, Color4 tint, float arcWidth)
+    {
+        normalized = Math.Clamp(normalized, 0, 1);
+        const double start = Math.PI * .75, sweep = Math.PI * 1.5;
+        bool compact = radius <= 16;
+        float shadowRadius = radius + (compact ? 1.5f : 3f), rimRadius = radius + (compact ? 1.2f : 2f);
+        target.FillEllipse(new Ellipse(new System.Numerics.Vector2(cx + (compact ? .7f : 1.2f), cy + (compact ? 1.2f : 2.2f)), shadowRadius, shadowRadius), Brush(black));
+        target.FillEllipse(new Ellipse(new System.Numerics.Vector2(cx, cy), rimRadius, rimRadius), Brush(new(.25f, .30f, .31f, 1)));
+        target.DrawEllipse(new Ellipse(new System.Numerics.Vector2(cx - .7f, cy - .8f), radius + (compact ? .6f : 1f), radius + (compact ? .6f : 1f)), Brush(new(.64f, .71f, .72f, 1)), compact ? .9f : 1.25f);
+        target.FillEllipse(new Ellipse(new System.Numerics.Vector2(cx, cy), radius - 1.5f, radius - 1.5f), Brush(new(.075f, .09f, .096f, 1)));
+        DrawArc(cx, cy, radius, start, sweep, new(.34f, .41f, .42f, 1), Math.Max(1.4f, arcWidth - .4f));
+        DrawArc(cx, cy, radius, start, sweep * normalized, tint, arcWidth);
+        foreach (double end in new[] { start, start + sweep })
+        {
+            float ix = cx + (float)Math.Cos(end) * (radius - (compact ? 1.5f : 2f)), iy = cy + (float)Math.Sin(end) * (radius - (compact ? 1.5f : 2f));
+            float ox = cx + (float)Math.Cos(end) * (radius + (compact ? 1.5f : 2f)), oy = cy + (float)Math.Sin(end) * (radius + (compact ? 1.5f : 2f));
+            Line(ix, iy, ox, oy, new(.72f, .78f, .77f, 1), compact ? .9f : 1.1f);
+        }
+        double angle = start + sweep * normalized;
+        float px = cx + (float)Math.Cos(angle) * (radius - (compact ? 3f : 4f)), py = cy + (float)Math.Sin(angle) * (radius - (compact ? 3f : 4f));
+        float markerSize = compact ? 1.8f : 2.1f;
+        target.FillEllipse(new Ellipse(new System.Numerics.Vector2(px, py), markerSize, markerSize), Brush(tint));
+    }
+
     private void DrawControlRoom(float x, float y, float width)
     {
-        string[] names = ["mainout", "mainoutb", "phones1", "phones2", "phones3", "phones4", "dimreduction", "recallvolume", "talkchannel", "cuechan", "extinchannel", "extingain"];
-        for (int i = 0; i < names.Length; i++)
+        const float gap = 6, labelWidth = 48;
+        float cellWidth = (width - gap) / 2;
+        int rows = ControlRoomLeftColumnRows;
+        for (int i = 0; i < ControlRoomNames.Length; i++)
         {
-            float rowY = y + i * 25;
-            Text(names[i], x, rowY, 100, 21, 10, text);
-            string address = "/" + names[i];
-            string current = values.TryGetValue(address, out var value)
-                ? Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture) ?? "—"
-                : "—";
-            bool editing = editingField == "controlRoom:" + names[i];
-            Fill(x + 103, rowY + 1, width - 107, 20, new(.078f, .092f, .096f, 1));
-            Stroke(x + 103, rowY + 1, width - 107, 20, editing ? accent : new(.25f, .30f, .30f, 1));
-            Text(editing ? editingText : current, x + 109, rowY + 1, width - 119, 19, 10, editing ? text : muted);
+            string name = ControlRoomNames[i];
+            int col = i < rows ? 0 : 1, row = i < rows ? i : i - rows;
+            float cellX = x + col * (cellWidth + gap);
+            float rowY = y + ControlRoomRowTop(col, row), rowHeight = ControlRoomRowHeight(col, row);
+            float controlHeight = col == 1 ? 24 : 20;
+            float controlY = rowY + (rowHeight - controlHeight) / 2;
+            string label = name switch
+            {
+                "mainout" => "Main out", "mainoutb" => "Main B", "phones1" => "Phones 1", "phones2" => "Phones 2",
+                "phones3" => "Phones 3", "phones4" => "Phones 4", "cuechan" => "Cue ch", "externalin" => "External in",
+                "dimreduction" => "Dim level", "recallvolume" => "Recall vol", "mainmono" => "Mono", "linkab" => "Link A/B",
+                "speakerb" => "Speaker B", "mutefx" => "Mute FX", _ => name
+            };
+            Text(label, cellX, controlY, labelWidth, 20, 8.2f, text);
+            float valueX = cellX + labelWidth, valueW = cellWidth - labelWidth;
+            string address = ControlRoomAddress(name);
+            if (name == "recall")
+            {
+                Button(valueX + (valueW - 60) / 2, controlY, 60, controlHeight, "Recall", false, false, 9);
+            }
+            else if (IsControlRoomToggle(name))
+            {
+                bool on = values.TryGetValue(address, out var raw) && Convert.ToDouble(raw, System.Globalization.CultureInfo.InvariantCulture) >= .5;
+                Button(valueX + (valueW - 60) / 2, controlY, 60, controlHeight, on ? "On" : "Off", on, false, 9);
+            }
+            else if (name is "dimreduction" or "recallvolume")
+            {
+                bool hasValue = values.TryGetValue(address, out var raw);
+                DrawControlRoomLevelDial(valueX, rowY, valueW, hasValue ? Convert.ToDouble(raw, System.Globalization.CultureInfo.InvariantCulture) : null, name);
+            }
+            else
+            {
+                bool editing = editingField == "controlRoom:" + name;
+                string current = ControlRoomRouteLabel(name, values.TryGetValue(address, out var routeValue) ? Convert.ToDouble(routeValue, System.Globalization.CultureInfo.InvariantCulture) : null);
+                Fill(valueX, controlY, valueW, 20, new(.078f, .092f, .096f, 1));
+                Stroke(valueX, controlY, valueW, 20, editing ? accent : new(.25f, .30f, .30f, 1));
+                Text(editing ? editingText : current, valueX + 3, controlY, valueW - 8, 19, 7.5f, editing ? text : muted);
+                if (IsControlRoomRoute(name)) Text("▾", valueX + valueW - 10, controlY, 9, 19, 8, muted, true, true);
+            }
         }
-        string[] actions = ["Mono", "Dim", "Recall", "Talk"];
-        float actionWidth = Math.Min(46, (width - 18) / 4);
-        for (int i = 0; i < actions.Length; i++) Button(x + i * (actionWidth + 4), y + names.Length * 25 + 7, actionWidth, 20, actions[i], false, false, 9);
+    }
+
+    private static float ControlRoomRowTop(int column, int row)
+        => column == 0
+            ? row < 8 ? row * ControlRoomRoutePitch : 8 * ControlRoomRoutePitch + (row - 8) * ControlRoomLevelPitch
+            : row * ControlRoomTogglePitch;
+
+    private static float ControlRoomRowHeight(int column, int row)
+        => column == 0 && row < 8 ? ControlRoomRoutePitch : column == 0 ? ControlRoomLevelPitch : ControlRoomTogglePitch;
+
+    private static string ControlRoomAddress(string name) => "/controlroom/" + name;
+    private static bool IsControlRoomRoute(string name) => name is "mainout" or "mainoutb" or "phones1" or "phones2" or "phones3" or "phones4" or "cuechan" or "externalin";
+    private static bool IsControlRoomToggle(string name) => name is "mainmono" or "dim" or "talkback" or "linkab" or "speakerb" or "mutefx";
+    private static bool IsControlRoomLevel(string name) => name is "dimreduction" or "recallvolume";
+
+    private string ControlRoomRouteLabel(string name, double? value)
+    {
+        if (value is null) return "Choose channel";
+        int channel = (int)Math.Round(value.Value);
+        if (channel < 0) return "Off";
+        string bus = name is "mainout" or "mainoutb" or "phones1" or "phones2" or "phones3" or "phones4" or "cuechan" ? "output" : "input";
+        string address = $"/{bus}/{channel}/name";
+        return channelNames.TryGetValue(address, out string label) ? $"{channel + 1} · {label}" : $"{bus} {channel + 1}";
+    }
+
+    private List<(int Channel, string Label)> ControlRoomRouteOptions(string name)
+    {
+        string bus = name is "mainout" or "mainoutb" or "phones1" or "phones2" or "phones3" or "phones4" or "cuechan" ? "output" : "input";
+        int busIndex = bus == "input" ? 0 : 2;
+        var options = new List<(int Channel, string Label)> { (-1, "Off") };
+        foreach (int channel in VisibleChannels(busIndex))
+        {
+            string key = $"/{bus}/{channel}/name";
+            string label = channelNames.TryGetValue(key, out string channelName) ? channelName : $"{bus} {channel + 1}";
+            options.Add((channel, $"{channel + 1} · {label}"));
+        }
+        return options;
+    }
+
+    private (float X, float Y, float Width, float RowHeight, int VisibleRows) ControlRoomMenuLayout(float paneX, float contentY, float cellW, string name, int optionCount)
+    {
+        const float gap = 6, labelWidth = 48;
+        float cellWidth = (cellW - 20 - gap) / 2;
+        int rows = ControlRoomLeftColumnRows;
+        int index = Array.IndexOf(ControlRoomNames, name);
+        int col = index < rows ? 0 : 1, row = index < rows ? index : index - rows;
+        float menuWidth = cellWidth + 6;
+        float menuX = 10 + col * (cellWidth + gap) + labelWidth;
+        menuX = Math.Clamp(menuX, 8, RightPaneWidth - RightPaneInset - menuWidth - 10);
+        int visibleRows = Math.Min(7, Math.Max(1, optionCount));
+        float menuHeight = visibleRows * 20;
+        float sourceY = RightControlRoomOffset + ControlRoomContentTop + ControlRoomRowTop(col, row) + ControlRoomRoutePitch;
+        float menuY = sourceY + menuHeight > RightControlRoomOffset + RightControlRoomHeight
+            ? sourceY - menuHeight - 24
+            : sourceY;
+        return (paneX + menuX, contentY + menuY, menuWidth, 20, visibleRows);
+    }
+
+    private void DrawControlRoomRouteMenu(float paneX, float contentY, float cellW)
+    {
+        if (controlRoomMenuName.Length == 0) return;
+        var options = ControlRoomRouteOptions(controlRoomMenuName);
+        var layout = ControlRoomMenuLayout(paneX, contentY, cellW, controlRoomMenuName, options.Count);
+        int maxOffset = Math.Max(0, options.Count - layout.VisibleRows);
+        controlRoomMenuOffset = Math.Clamp(controlRoomMenuOffset, 0, maxOffset);
+        Fill(layout.X, layout.Y, layout.Width, layout.VisibleRows * layout.RowHeight, new(.035f, .045f, .049f, 1));
+        Stroke(layout.X, layout.Y, layout.Width, layout.VisibleRows * layout.RowHeight, accent, 1.2f);
+        int selected = values.TryGetValue(ControlRoomAddress(controlRoomMenuName), out var raw)
+            ? (int)Math.Round(Convert.ToDouble(raw, System.Globalization.CultureInfo.InvariantCulture)) : -1;
+        for (int row = 0; row < layout.VisibleRows; row++)
+        {
+            int optionIndex = controlRoomMenuOffset + row;
+            if (optionIndex >= options.Count) break;
+            var option = options[optionIndex];
+            float rowY = layout.Y + row * layout.RowHeight;
+            if (option.Channel == selected) Fill(layout.X + 1, rowY + 1, layout.Width - 2, layout.RowHeight - 1, new(.19f, .28f, .30f, 1));
+            Text(option.Label, layout.X + 5, rowY, layout.Width - 10, layout.RowHeight, 8, text);
+            if (row < layout.VisibleRows - 1) Line(layout.X + 4, rowY + layout.RowHeight, layout.X + layout.Width - 4, rowY + layout.RowHeight, new(.2f, .25f, .26f, 1), 1);
+        }
+    }
+
+    private void DrawControlRoomLevelDial(float x, float y, float width, double? rawValue, string name)
+    {
+        float cx = x + width / 2, cy = y + 29, r = 23;
+        bool hasValue = rawValue.HasValue;
+        double normalized = hasValue ? Math.Clamp((rawValue!.Value + 60) / 60, 0, 1) : 0;
+        DrawDialFace(cx, cy, r, normalized, hasValue ? accent : muted, 2.8f);
+        Text(hasValue ? $"{rawValue!.Value:0.#} dB" : "—", cx - r + 1, cy - 10, 2 * r - 2, 20, 9, hasValue ? text : muted, true, true);
     }
 
     private void DrawRecorder(float x, float y, float width)
@@ -958,30 +1458,31 @@ internal sealed class Direct2DHost : HwndHost, IDisposable
 
     private void DrawSnapshots(float x, float y, float width)
     {
-        const float rowPitch = 23, nameWidth = 68, storeWidth = 56, gap = 6, buttonHeight = 20;
+        const float rowPitch = 26, buttonWidth = 56, gap = 6, buttonHeight = 20;
         for (int i = 0; i < 8; i++)
         {
             float rowY = y + i * rowPitch;
-            Button(x, rowY, nameWidth, buttonHeight, $"Mix {i + 1}", false, false, 10);
-            Button(x + nameWidth + gap, rowY, storeWidth, buttonHeight, "Store", false, false, 10);
+            Button(x, rowY, buttonWidth, buttonHeight, $"Mix {i + 1}", false, false, 10);
+            Button(x + buttonWidth + gap, rowY, buttonWidth, buttonHeight, "Store", false, false, 10);
         }
     }
 
     private void DrawGroups(float x, float y, float width)
     {
-        float labelW = 20, buttonGap = 4, buttonW = 52;
+        float labelW = 20, buttonGap = 5, buttonW = 50;
         Text("Mute", x + labelW, y, buttonW, 22, 11, muted, true);
         Text("Solo", x + labelW + buttonW + buttonGap, y, buttonW, 22, 11, muted, true);
         Text("Fader", x + labelW + 2 * (buttonW + buttonGap), y, buttonW, 22, 11, muted, true);
         for (int row = 1; row <= 4; row++)
         {
-            float ry = y + 24 + (row - 1) * 26;
+            float ry = y + 24 + (row - 1) * 30;
             Text(row.ToString(), x, ry, labelW - 2, 21, 10, text, true);
-            Button(x + labelW, ry, buttonW, 21, $"M{row}", false, false, 10);
-            Button(x + labelW + buttonW + buttonGap, ry, buttonW, 21, $"S{row}", false, false, 10);
-            Button(x + labelW + 2 * (buttonW + buttonGap), ry, buttonW, 21, $"F{row}", false, false, 10);
+            Button(x + labelW, ry, buttonW, 20, $"M{row}", false, false, 9);
+            Button(x + labelW + buttonW + buttonGap, ry, buttonW, 20, $"S{row}", false, false, 9);
+            Button(x + labelW + 2 * (buttonW + buttonGap), ry, buttonW, 20, $"F{row}", false, false, 9);
         }
-        Button(x, y + 130, 108, 20, "Clear groups", false, false, 10);
+        float tableWidth = 3 * buttonW + 2 * buttonGap, clearWidth = 84;
+        Button(x + labelW + (tableWidth - clearWidth) / 2, y + 146, clearWidth, 20, "Clear groups", false, false, 9);
     }
 
     private void DrawSettingsPage()
@@ -1156,7 +1657,9 @@ internal sealed class Direct2DHost : HwndHost, IDisposable
 
     private void GroupBox(float x, float y, float w, float h, string title)
     {
-        Fill(x, y, w, h, panel); Stroke(x, y, w, h, new(.30f, .36f, .36f, 1));
+        Fill(x, y, w, h, panel);
+        Fill(x + 1, y + 1, w - 2, 1, new(.24f, .29f, .30f, 1));
+        Stroke(x, y, w, h, new(.30f, .36f, .36f, 1));
         float titleWidth = Math.Min(w - 22, TextWidth(title, 13) + 18);
         Fill(x + 9, y - 1, titleWidth, 20, bg);
         Fill(x + 9, y + 18, titleWidth, 2, accent);
@@ -1167,10 +1670,14 @@ internal sealed class Direct2DHost : HwndHost, IDisposable
     private void Button(float x, float y, float w, float h, string label, bool active, bool learned, float font = 13)
     {
         Color4 face = active ? on : head;
+        Fill(x + 1, y + 2, w, Math.Max(1, h - 1), black);
         Fill(x, y, w, h, face);
-        Line(x + 1, y + 1, x + w - 2, y + 1, active ? new(.25f, .53f, .57f, 1) : new(.39f, .43f, .42f, 1), 1);
-        Line(x + 1, y + h - 1, x + w - 2, y + h - 1, black, 1);
+        Fill(x + 1, y + 1, w - 2, Math.Max(1, h * .20f), active ? new(.13f, .39f, .43f, 1) : new(.29f, .32f, .32f, 1));
+        Line(x + 1, y + 1, x + w - 2, y + 1, active ? new(.43f, .66f, .65f, 1) : new(.51f, .55f, .52f, 1), 1);
+        Line(x + 1, y + h - 1, x + w - 2, y + h - 1, black, 1.2f);
+        Line(x + w - 1, y + 2, x + w - 1, y + h - 2, new(.09f, .11f, .115f, 1), 1);
         Stroke(x, y, w, h, learned ? green : new(.34f, .40f, .39f, 1), learned ? 2 : 1);
+        if (active) Fill(x + 2, y + h - 3, w - 4, 2, accent);
         Text(label, x + 4, y + 1, w - 8, h - 2, font, text, true, true);
     }
     private void Fill(float x, float y, float w, float h, Color4 color) => target.FillRectangle(new RawRectF(x, y, x + w, y + h), Brush(color));
@@ -1207,6 +1714,8 @@ internal sealed class Direct2DHost : HwndHost, IDisposable
     private void PointerDown(int px, int py, bool rightButton = false, bool doubleClick = false)
     {
         var (x, y) = ToScene(px, py);
+        if (controlRoomMenuName.Length > 0 && (settingsTab || y < MixerStartY || y >= MixerStartY + MixerRowsHeight || x < mixerWidth + 8 || x >= mixerWidth + 8 + RightPaneWidth))
+        { controlRoomMenuName = ""; dirty = true; }
         float fullWidth = viewWidth / scale;
         float logTop = LogY;
         if (y >= logTop && y < SceneHeight)
@@ -1240,6 +1749,7 @@ internal sealed class Direct2DHost : HwndHost, IDisposable
                 {
                     bool pageChanged = !ReferenceEquals(active, device);
                     active = device; selectedTab = device.Name; settingsTab = false;
+                    if (pageChanged) { channelEditorOpen = false; ClampScrollOffsets(); }
                     if (doubleClick || rightButton)
                     {
                         owner.Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() => RenameDevicePage(device)));
@@ -1317,7 +1827,7 @@ internal sealed class Direct2DHost : HwndHost, IDisposable
             if (y >= by + MixerRowHeight - 25 && y <= by + MixerRowHeight - 12)
             {
                 float barX = 12, barWidth = mixerWidth - 8;
-                float contentWidth = VisibleChannels(bus).Count * StripWidth;
+                float contentWidth = BusScrollContentWidth(bus);
                 float maxOffset = Math.Max(0, contentWidth - barWidth);
                 if (maxOffset > 0)
                 {
@@ -1336,11 +1846,26 @@ internal sealed class Direct2DHost : HwndHost, IDisposable
             }
             if (y < contentTop || y > contentBottom) continue;
             string name = bus == 0 ? "input" : bus == 1 ? "playback" : "output";
-            int slot = (int)((x - 16 + horizontalScroll[bus]) / StripWidth);
             var visibleChannels = VisibleChannels(bus);
+            int selectedSlot = channelEditorOpen && channelEditorBus == name ? visibleChannels.IndexOf(channelEditorChannel) : -1;
+            float editorX = selectedSlot >= 0 ? 16 + (selectedSlot + 1) * StripWidth - horizontalScroll[bus] : -1;
+            float editorY = by + 27;
+            if (selectedSlot >= 0 && x >= editorX && x < editorX + ChannelEditorWidth && y >= editorY && y < editorY + 258)
+            {
+                float localX = x - editorX, localY = y - editorY;
+                if ((learning || !rightButton) && TryStartInlineChannelKnob(localX, localY, y, rightButton)) { dirty = true; return; }
+                ChannelEditorClick(localX, localY, rightButton);
+                dirty = true; return;
+            }
+            int slot = -1;
+            float lx = 0;
+            for (int i = 0; i < visibleChannels.Count; i++)
+            {
+                float channelX = 16 + i * StripWidth + (selectedSlot >= 0 && i > selectedSlot ? ChannelEditorWidth : 0) - horizontalScroll[bus];
+                if (x >= channelX && x < channelX + StripWidth - 5) { slot = i; lx = x - channelX; break; }
+            }
             if (slot < 0 || slot >= visibleChannels.Count) continue;
             int ch = visibleChannels[slot];
-            float lx = (x - 16 + horizontalScroll[bus]) % StripWidth;
             float ly = y - contentTop - 3;
             string control = ly >= 96 && ly < 258 - 35 && lx >= 8 && lx < 20 ? "meter"
                 : ly >= 66 && ly < 89 && lx >= 19 && lx < 55 ? "mute"
@@ -1348,10 +1873,11 @@ internal sealed class Direct2DHost : HwndHost, IDisposable
                 : ly >= 29 && ly < 63 ? "balpan"
                 : ly >= 96 && ly < 258 - 35 && lx >= 20 && lx < 60 ? "faderlin"
                 : ly >= 97 && ly < 122 && lx >= 60 ? "details"
-                : ly >= 127 && ly < 152 && lx >= 60 ? "eq"
-                : ly >= 157 && ly < 182 && lx >= 60 ? "dynamics" : "";
+                : bus != 1 && ly >= 127 && ly < 152 && lx >= 60 ? "eq"
+                : bus != 1 && ly >= 157 && ly < 182 && lx >= 60 ? "dynamics" : "";
             if (learning)
             {
+                if (bus == 1 && control.Length == 0) return;
                 if (control.Length == 0) control = "details";
                 string binding = $"{name}:{ch}:{control}";
                 if (rightButton)
@@ -1374,28 +1900,20 @@ internal sealed class Direct2DHost : HwndHost, IDisposable
             {
                 string view = control switch { "eq" => "EQ", "dynamics" => "Dynamics", _ => "Settings" };
                 string channelName = channelNames.GetValueOrDefault($"/{name}/{ch}/name", $"{name} {ch + 1}");
-                var profile = active;
-                owner.Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() => OpenChannelEditor(profile, name, ch, channelName, view)));
+                if (channelEditorOpen && channelEditorBus == name && channelEditorChannel == ch && channelEditorView == view)
+                { channelEditorOpen = false; ClampScrollOffsets(); dirty = true; return; }
+                channelEditorOpen = true; channelEditorBus = name; channelEditorChannel = ch;
+                channelEditorName = channelName; channelEditorView = view; rightScroll = 0;
+                float editorLeft = 16 + (slot + 1) * StripWidth;
+                float editorRight = editorLeft + ChannelEditorWidth;
+                float scrollMax = Math.Max(0, visibleChannels.Count * StripWidth + ChannelEditorWidth - Math.Max(1, mixerWidth - 8));
+                float revealEditor = Math.Max(0, editorRight - (mixerWidth - 8) + 8);
+                float keepSettingsVisible = Math.Max(0, editorLeft - 16);
+                horizontalScroll[bus] = Math.Clamp(Math.Min(revealEditor, keepSettingsVisible), 0, scrollMax);
+                dirty = true;
                 return;
             }
         }
-    }
-
-    private void OpenChannelEditor(DeviceProfile profile, string bus, int channel, string channelName, string view)
-    {
-        if (!ReferenceEquals(profile, active)) return;
-        channelEditor = new ChannelEditorWindow(owner, bus, channel, channelName, profile.Name, profile.Model, view, values,
-            (address, value) =>
-            {
-                values[address] = value;
-                Send(address, value);
-                dirty = true;
-                Invalidate();
-            });
-        channelEditor.ShowDialog();
-        channelEditor = null;
-        dirty = true;
-        Invalidate();
     }
 
     private void PointerMove(int px, int py)
@@ -1404,7 +1922,7 @@ internal sealed class Direct2DHost : HwndHost, IDisposable
         {
             var (x, _) = ToScene(px, py);
             float width = mixerWidth - 8, count = VisibleChannels(dragBus).Count;
-            float content = count * StripWidth, thumb = Math.Max(36, width * width / Math.Max(width, content));
+            float content = BusScrollContentWidth(dragBus), thumb = Math.Max(36, width * width / Math.Max(width, content));
             float range = Math.Max(1, content - width);
             horizontalScroll[dragBus] = Math.Clamp(dragOffset + (x - dragStartY) * range / Math.Max(1, width - thumb), 0, range);
             dirty = true; return;
@@ -1423,6 +1941,35 @@ internal sealed class Direct2DHost : HwndHost, IDisposable
         {
             var (_, y) = ToScene(px, py);
             double value = Math.Clamp(dragKnobStartValue + (dragStartY - y) / 180d, 0d, 1d);
+            values[dragKnobAddress] = value;
+            Send(dragKnobAddress, (float)value);
+            dirty = true;
+            return;
+        }
+        if (dragging && dragControl == "channelKnob")
+        {
+            var (_, y) = ToScene(px, py);
+            double value = Math.Clamp(dragKnobStartValue + (dragStartY - y) / 180d, 0d, 1d);
+            values[dragKnobAddress] = value;
+            Send(dragKnobAddress, (float)value);
+            dirty = true;
+            return;
+        }
+        if (dragging && dragControl == "channelScaledKnob")
+        {
+            var (_, y) = ToScene(px, py);
+            double scaledPosition = Math.Clamp(dragKnobStartValue + (dragStartY - y) / 180d, 0d, 1d);
+            double value = dragKnobMinimum + scaledPosition * (dragKnobMaximum - dragKnobMinimum);
+            values[dragKnobAddress] = value;
+            Send(dragKnobAddress, (float)value);
+            dirty = true;
+            return;
+        }
+        if (dragging && dragControl == "controlRoomLevel")
+        {
+            var (_, y) = ToScene(px, py);
+            double position = Math.Clamp(dragKnobStartValue + (dragStartY - y) / 180d, 0d, 1d);
+            double value = dragKnobMinimum + position * (dragKnobMaximum - dragKnobMinimum);
             values[dragKnobAddress] = value;
             Send(dragKnobAddress, (float)value);
             dirty = true;
@@ -1457,6 +2004,7 @@ internal sealed class Direct2DHost : HwndHost, IDisposable
 
     private void PointerUp(int px, int py)
     {
+        if (controlRoomTalkPressed) { Send(ControlRoomAddress("talkback"), 0f); controlRoomTalkPressed = false; }
         if (draggingVertical) draggingVertical = false;
         if (draggingHorizontal) draggingHorizontal = false;
         if (dragging) dragging = false;
@@ -1480,6 +2028,18 @@ internal sealed class Direct2DHost : HwndHost, IDisposable
         {
             connectionMenuOffset = Math.Clamp(connectionMenuOffset - Math.Sign(delta), 0, Math.Max(0, settings.Devices.Count - 6));
             dirty = true; return;
+        }
+        if (!settingsTab && controlRoomMenuName.Length > 0 && x > mixerWidth + 8)
+        {
+            float cellW = (RightPaneWidth - 2 * RightPaneInset - 24 - RightColumnGap) / 2;
+            int count = ControlRoomRouteOptions(controlRoomMenuName).Count;
+            var menu = ControlRoomMenuLayout(RightPaneInset, 0, cellW, controlRoomMenuName, count);
+            float menuLocalY = y - MixerStartY - RightPaneInset + rightScroll;
+            if (x >= menu.X && x < menu.X + menu.Width && menuLocalY >= menu.Y && menuLocalY < menu.Y + menu.VisibleRows * menu.RowHeight)
+            {
+                controlRoomMenuOffset = Math.Clamp(controlRoomMenuOffset - Math.Sign(delta), 0, Math.Max(0, count - menu.VisibleRows));
+                dirty = true; return;
+            }
         }
         if (settingsTab)
         {
@@ -1508,9 +2068,8 @@ internal sealed class Direct2DHost : HwndHost, IDisposable
 
     private void ScrollBus(int bus, int delta)
     {
-        int count = VisibleChannels(bus).Count;
         float viewport = Math.Max(1, mixerWidth - 8);
-        float max = Math.Max(0, count * StripWidth - viewport);
+        float max = Math.Max(0, BusScrollContentWidth(bus) - viewport);
         horizontalScroll[bus] = Math.Clamp(horizontalScroll[bus] - Math.Sign(delta) * 90, 0, max);
     }
 
@@ -1538,15 +2097,89 @@ internal sealed class Direct2DHost : HwndHost, IDisposable
         return false;
     }
 
+    private bool TryStartInlineChannelKnob(float editorLocalX, float editorLocalY, float sceneY, bool remove = false)
+    {
+        float innerX = 6, innerY = 23, innerW = ChannelEditorWidth - 12;
+        if (channelEditorView == "Settings")
+        {
+            var parameters = ChannelSettingsParameters();
+            int rows = (parameters.Length + 1) / 2;
+            float gap = 4, cellW = (innerW - gap) / 2, rowH = Math.Min(42, (229 - gap * (rows - 1)) / Math.Max(1, rows));
+            int col = editorLocalX >= innerX + cellW + gap ? 1 : 0;
+            int row = (int)((editorLocalY - innerY) / (rowH + gap));
+            int index = col * rows + row;
+            if (row >= 0 && row < rows && index < parameters.Length && IsChannelDial(parameters[index]))
+            {
+                float cellX = innerX + col * (cellW + gap), cellY = innerY + row * (rowH + gap);
+                if (editorLocalX >= cellX + 7 && editorLocalX <= cellX + 25 && editorLocalY >= cellY + 13 && editorLocalY <= cellY + rowH)
+                    return TryScaledSettingDial(parameters[index], sceneY, remove);
+            }
+        }
+        else if (channelEditorView == "EQ")
+        {
+            float graphY = innerY + 22, bandsY = graphY + 39 + 4, cellW = (innerW - 9) / 4;
+            for (int band = 1; band <= 3; band++)
+            {
+                float bx = innerX + (band - 1) * (cellW + 3) + 2;
+                string[] parts = ["gain", "freq", "q"];
+                for (int row = 0; row < 3; row++)
+                    if (TryKnobHit(editorLocalX, editorLocalY, bx, bandsY + 35 + row * 39, cellW - 7, $"eq/band{band}{parts[row]}", sceneY, remove)) return true;
+            }
+            float lowX = innerX + 3 * (cellW + 3) + 2;
+            if (TryKnobHit(editorLocalX, editorLocalY, lowX, bandsY + 39, cellW - 7, "lowcut/freq", sceneY, remove) ||
+                TryKnobHit(editorLocalX, editorLocalY, lowX, bandsY + 86, cellW - 7, "lowcut/slope", sceneY, remove)) return true;
+        }
+        else if (channelEditorView == "Dynamics")
+        {
+            float rowY = innerY + 23 + 38 + 10, cellW = innerW / 3;
+            string[] first = ["dynamics/gain", "dynamics/attack", "dynamics/release"];
+            for (int i = 0; i < first.Length; i++) if (TryKnobHit(editorLocalX, editorLocalY, innerX + i * cellW, rowY, cellW, first[i], sceneY, remove)) return true;
+            float compY = rowY + 42, quarter = innerW / 4;
+            string[] comp = ["dynamics/compthres", "dynamics/compratio", "dynamics/expthres", "dynamics/expratio"];
+            for (int i = 0; i < comp.Length; i++) if (TryKnobHit(editorLocalX, editorLocalY, innerX + i * quarter, compY + 11, quarter, comp[i], sceneY, remove)) return true;
+            float autoY = compY + 51 + 17, autoCell = innerW / 3;
+            string[] auto = ["autolevel/maxgain", "autolevel/headroom", "autolevel/risetime"];
+            for (int i = 0; i < auto.Length; i++) if (TryKnobHit(editorLocalX, editorLocalY, innerX + i * autoCell, autoY, autoCell, auto[i], sceneY, remove)) return true;
+        }
+        return false;
+    }
+
+    private bool TryScaledSettingDial(string parameter, float sceneY, bool remove)
+    {
+        if (learning) { SelectChannelLearn(parameter, remove); return true; }
+        ChannelDialRange(parameter, out dragKnobMinimum, out dragKnobMaximum);
+        dragKnobAddress = ChannelAddress(parameter);
+        double current = Num(dragKnobAddress, dragKnobMinimum);
+        dragKnobStartValue = double.IsNegativeInfinity(current) ? 0 : Math.Clamp((current - dragKnobMinimum) / (dragKnobMaximum - dragKnobMinimum), 0, 1);
+        dragStartY = sceneY; dragControl = "channelScaledKnob"; dragging = true;
+        return true;
+    }
+
+    private bool TryKnobHit(float x, float y, float left, float top, float width, string parameter, float sceneY, bool remove = false)
+    {
+        if (x < left || x > left + width || y < top + 1 || y > top + 38) return false;
+        if (learning) { SelectChannelLearn(parameter, remove); return true; }
+        dragKnobAddress = ChannelAddress(parameter);
+        dragKnobStartValue = Math.Clamp(Num(dragKnobAddress, .5), 0d, 1d);
+        dragStartY = sceneY; dragControl = "channelKnob"; dragging = true;
+        return true;
+    }
+
     private void ClampScrollOffsets()
     {
         for (int bus = 0; bus < 3; bus++)
         {
-            int count = VisibleChannels(bus).Count;
-            float max = Math.Max(0, count * StripWidth - Math.Max(1, mixerWidth - 8));
+            float max = Math.Max(0, BusScrollContentWidth(bus) - Math.Max(1, mixerWidth - 8));
             horizontalScroll[bus] = Math.Clamp(horizontalScroll[bus], 0, max);
         }
         rightScroll = Math.Clamp(rightScroll, 0, RightScrollRange);
+    }
+
+    private float BusScrollContentWidth(int bus)
+    {
+        string name = bus == 0 ? "input" : bus == 1 ? "playback" : "output";
+        var channels = VisibleChannels(bus);
+        return channels.Count * StripWidth + (channelEditorOpen && channelEditorBus == name && channels.Contains(channelEditorChannel) ? ChannelEditorWidth : 0);
     }
 
     private (float X, float Y) ToScene(int px, int py)
@@ -1559,54 +2192,233 @@ internal sealed class Direct2DHost : HwndHost, IDisposable
         float localY = y - MixerStartY - RightPaneInset + rightScroll;
         float cellW = (RightPaneWidth - 2 * RightPaneInset - 24 - RightColumnGap) / 2;
         float rightX = RightPaneInset + cellW + RightColumnGap;
-        const float controlRoomStart = RightControlRoomOffset + 28;
-        int controlRow = (int)((localY - controlRoomStart) / 25);
-        float controlValueX = RightPaneInset + 10 + 103;
-        if (controlRow is >= 0 and < 12 && localY >= controlRoomStart + controlRow * 25 &&
-            localY < controlRoomStart + (controlRow + 1) * 25 && x >= controlValueX &&
-            x <= RightPaneInset + 10 + cellW - 10)
+        if (controlRoomMenuName.Length > 0)
         {
-            string[] names = ["mainout", "mainoutb", "phones1", "phones2", "phones3", "phones4", "dimreduction", "recallvolume", "talkchannel", "cuechan", "extinchannel", "extingain"];
-            string name = names[controlRow];
-            editingField = "controlRoom:" + name;
-            editingText = values.TryGetValue("/" + name, out var current)
-                ? Convert.ToString(current, System.Globalization.CultureInfo.InvariantCulture) ?? ""
-                : "";
-            SetFocus(hwnd); Invalidate(); return;
+            var options = ControlRoomRouteOptions(controlRoomMenuName);
+            var menu = ControlRoomMenuLayout(RightPaneInset, 0, cellW, controlRoomMenuName, options.Count);
+            controlRoomMenuOffset = Math.Clamp(controlRoomMenuOffset, 0, Math.Max(0, options.Count - menu.VisibleRows));
+            if (x >= menu.X && x < menu.X + menu.Width && localY >= menu.Y && localY < menu.Y + menu.VisibleRows * menu.RowHeight)
+            {
+                int optionIndex = controlRoomMenuOffset + (int)((localY - menu.Y) / menu.RowHeight);
+                if (optionIndex < options.Count)
+                {
+                    string address = ControlRoomAddress(controlRoomMenuName);
+                    float value = options[optionIndex].Channel;
+                    values[address] = value;
+                    Send(address, value);
+                }
+                controlRoomMenuName = ""; dirty = true; return;
+            }
+            controlRoomMenuName = "";
         }
-        if (localY >= 28 && localY < 52 && x >= RightPaneInset + 10 && x < RightPaneInset + 92)
+        const float controlRoomStart = RightControlRoomOffset + ControlRoomContentTop;
+        const float roomGap = 6;
+        float roomX = RightPaneInset + 10, roomWidth = cellW - 20, roomCellW = (roomWidth - roomGap) / 2;
+        int roomRows = ControlRoomLeftColumnRows;
+        int controlCol = (int)((x - roomX) / (roomCellW + roomGap));
+        int visibleRows = controlCol == 0 ? roomRows : ControlRoomNames.Length - roomRows;
+        float relativeRoomY = localY - controlRoomStart;
+        int controlRow = -1;
+        if (controlCol is 0 or 1)
+            for (int row = 0; row < visibleRows; row++)
+                if (relativeRoomY >= ControlRoomRowTop(controlCol, row) && relativeRoomY < ControlRoomRowTop(controlCol, row) + ControlRoomRowHeight(controlCol, row))
+                { controlRow = row; break; }
+        if (controlRow >= 0 && controlRow < visibleRows && controlCol is 0 or 1 &&
+            x >= roomX + controlCol * (roomCellW + roomGap) && x <= roomX + controlCol * (roomCellW + roomGap) + roomCellW &&
+            relativeRoomY >= ControlRoomRowTop(controlCol, controlRow) && relativeRoomY < ControlRoomRowTop(controlCol, controlRow) + ControlRoomRowHeight(controlCol, controlRow))
+        {
+            int index = controlCol == 0 ? controlRow : roomRows + controlRow;
+            if (index < ControlRoomNames.Length)
+            {
+                string name = ControlRoomNames[index], address = ControlRoomAddress(name);
+                if (IsControlRoomRoute(name)) { controlRoomMenuName = name; controlRoomMenuOffset = 0; dirty = true; return; }
+                else if (name == "recall") Send(address, null);
+                else if (name == "talkback") { Send(address, 1f); controlRoomTalkPressed = true; }
+                else if (IsControlRoomToggle(name)) ToggleControlRoom(address);
+                else if (IsControlRoomLevel(name))
+                {
+                    if (x < roomX + controlCol * (roomCellW + roomGap) + 48) return;
+                    dragKnobAddress = address;
+                    dragKnobMinimum = -60;
+                    dragKnobMaximum = 0;
+                    double current = values.TryGetValue(address, out var raw) ? Convert.ToDouble(raw, System.Globalization.CultureInfo.InvariantCulture) : -20;
+                    dragKnobStartValue = Math.Clamp((current - dragKnobMinimum) / (dragKnobMaximum - dragKnobMinimum), 0d, 1d);
+                    dragStartY = y;
+                    dragControl = "controlRoomLevel";
+                    dragging = true;
+                    dirty = true; return;
+                }
+                else
+                {
+                    editingField = "controlRoom:" + name;
+                    editingText = values.TryGetValue(address, out var current)
+                        ? Convert.ToString(current, System.Globalization.CultureInfo.InvariantCulture) ?? ""
+                        : "";
+                    SetFocus(hwnd); Invalidate(); return;
+                }
+                dirty = true; return;
+            }
+        }
+        if (localY >= 28 && localY < 50 && x >= RightPaneInset + 10 && x < RightPaneInset + 78)
         {
             ToggleEffect("/reverb/enable");
         }
-        else if (localY >= 28 && localY < 52 && x >= rightX + 10 && x < rightX + 92)
+        else if (localY >= 28 && localY < 50 && x >= rightX + 10 && x < rightX + 78)
         {
             ToggleEffect("/echo/enable");
         }
-        else if (localY >= RightRecorderOffset + 25 && localY < RightRecorderOffset + 47 && x >= rightX + 10 && x < rightX + 250)
+        else if (localY >= RightRecorderOffset + RightCompactContentTop && localY < RightRecorderOffset + RightCompactContentTop + 22 && x >= rightX + 10 && x < rightX + 250)
         {
             string[] commands = ["/durec/previous", "/durec/stop", "/durec/play", "/durec/pause", "/durec/record", "/durec/next"];
             int button = Math.Clamp((int)((x - rightX - 10) / 40), 0, 5);
             Send(commands[button], 1f);
         }
-        else if (localY >= RightSnapshotsOffset + 30 && localY < RightSnapshotsOffset + 30 + 8 * 23 && x >= rightX + 10)
+        else if (localY >= RightSnapshotsOffset + RightCompactContentTop && localY < RightSnapshotsOffset + RightCompactContentTop + 8 * 26 && x >= rightX + 10)
         {
-            int row = Math.Clamp((int)((localY - RightSnapshotsOffset - 30) / 23), 0, 7) + 1;
+            int row = Math.Clamp((int)((localY - RightSnapshotsOffset - RightCompactContentTop) / 26), 0, 7) + 1;
             float localX = x - rightX - 10;
             Send(localX < 74 ? $"/snapshot/load/{row}" : $"/snapshot/save/{row}", null);
         }
-        else if (localY >= RightGroupsOffset + 54 && localY < RightGroupsOffset + 158 && x >= rightX + 10 && x < rightX + 10 + 184)
+        else if (localY >= RightGroupsOffset + RightCompactContentTop + 24 && localY < RightGroupsOffset + RightCompactContentTop + 144 && x >= rightX + 30 && x < rightX + 10 + 180)
         {
             float localX = x - rightX - 10;
-            int row = Math.Clamp((int)((localY - RightGroupsOffset - 54) / 26), 0, 3) + 1;
-            int col = localX < 72 ? 0 : localX < 128 ? 1 : 2;
+            int row = Math.Clamp((int)((localY - RightGroupsOffset - RightCompactContentTop - 24) / 30), 0, 3) + 1;
+            int col = localX < 70 ? 0 : localX < 125 ? 1 : 2;
             Send($"/{(col == 0 ? "mutegroup" : col == 1 ? "sologroup" : "fadergroup")}/{row}", 1f);
         }
-        else if (localY >= RightGroupsOffset + 160 && localY < RightGroupsOffset + 180 && x >= rightX + 10 && x < rightX + 118)
+        else if (localY >= RightGroupsOffset + RightCompactContentTop + 146 && localY < RightGroupsOffset + RightCompactContentTop + 166 &&
+                 x >= rightX + 10 + 58 && x < rightX + 10 + 142)
         {
             for (int row = 1; row <= 4; row++)
                 foreach (string group in new[] { "mutegroup", "sologroup", "fadergroup" }) Send($"/{group}/{row}", 0f);
         }
         dirty = true;
+    }
+
+    private void ToggleControlRoom(string address)
+    {
+        bool next = !Bool(address);
+        values[address] = next;
+        Send(address, next ? 1f : 0f);
+    }
+
+    private void ChannelEditorClick(float x, float y, bool rightButton = false)
+    {
+        const float innerX = 6, innerY = 23, contentHeight = 229;
+        float innerWidth = ChannelEditorWidth - 12;
+        if (channelEditorView == "Settings")
+        {
+            var parameters = ChannelSettingsParameters();
+            int rows = (parameters.Length + 1) / 2;
+            float gap = 4, cellW = (innerWidth - gap) / 2, rowH = Math.Min(42, (contentHeight - gap * (rows - 1)) / Math.Max(1, rows));
+            int col = x >= innerX + cellW + gap ? 1 : 0;
+            int row = (int)((y - innerY) / (rowH + gap));
+            int index = col * rows + row;
+            if (x >= innerX && x <= innerX + innerWidth && y >= innerY && row >= 0 && row < rows && index < parameters.Length)
+            {
+                string param = parameters[index], address = ChannelAddress(param);
+                float cellX = innerX + col * (cellW + gap), cellY = innerY + row * (rowH + gap);
+                if (IsChannelToggle(param) && x >= cellX + cellW - 33 && y >= cellY && y <= cellY + rowH)
+                    ToggleChannelOrLearn(param, rightButton);
+                else if (!IsChannelDial(param) && x >= cellX + 5 && y >= cellY + rowH - 20)
+                {
+                    if (learning) SelectChannelLearn(param, rightButton);
+                    else if (rightButton) return;
+                    else { editingField = "channelParam:" + address; editingText = ChannelValueText(address) == "—" ? "" : ChannelValueText(address); SetFocus(hwnd); }
+                }
+            }
+            return;
+        }
+        if (channelEditorView is "EQ" or "Room EQ")
+        {
+            if (channelEditorView == "Room EQ" && channelEditorBus == "output")
+            {
+                float roomX = innerX, roomY = innerY + 29, cellW = (innerWidth - 8) / 3, cellH = (contentHeight - 29 - 36) / 3;
+                if (x >= roomX && x <= roomX + innerWidth && y >= roomY && y <= roomY + 22)
+                { ToggleChannelOrLearn("roomeq/enable", rightButton); return; }
+                if (x >= roomX && x <= roomX + innerWidth && y >= roomY + 30)
+                {
+                    int col = Math.Clamp((int)((x - roomX) / (cellW + 4)), 0, 2);
+                    int row = Math.Clamp((int)((y - roomY - 30) / (cellH + 4)), 0, 2);
+                    float cellX = roomX + col * (cellW + 4), cellY = roomY + 30 + row * (cellH + 4);
+                    int band = row * 3 + col + 1, line = Math.Clamp((int)((y - cellY - 14) / 12), 0, 2);
+                    if (y >= cellY + 14 && x >= cellX + 20)
+                    {
+                        string part = line switch { 0 => "gain", 1 => "freq", _ => "q" };
+                        string parameter = $"roomeq/band{band}{part}", address = ChannelAddress(parameter);
+                        if (learning) SelectChannelLearn(parameter, rightButton);
+                        else if (!rightButton) { editingField = "channelParam:" + address; editingText = ChannelValueText(address) == "—" ? "" : ChannelValueText(address); SetFocus(hwnd); }
+                    }
+                }
+                return;
+            }
+            else
+            {
+                if (x >= innerX + 132 && x <= innerX + 180 && y >= innerY && y <= innerY + 18)
+                { ToggleChannelOrLearn("eq/enable", rightButton); return; }
+                float graphY = innerY + 22, bandsY = graphY + 39 + 4, cellW = (innerWidth - 9) / 4;
+                for (int band = 1; band <= 3; band++)
+                {
+                    float bandX = innerX + (band - 1) * (cellW + 3);
+                    if (band is 1 or 3 && x >= bandX + 3 && x <= bandX + cellW - 6 &&
+                        y >= bandsY + 18 && y <= bandsY + 33)
+                    { CycleChannelParameter($"eq/band{band}type", rightButton); return; }
+                }
+                float lowX = innerX + 3 * (cellW + 3);
+                if (x >= lowX + 5 && x <= lowX + cellW - 7 && y >= bandsY + 18 && y <= bandsY + 33)
+                    ToggleChannelOrLearn("lowcut/enable", rightButton);
+            }
+            return;
+        }
+        if (channelEditorView == "Dynamics" && x >= innerX && x <= innerX + 58 && y >= innerY && y <= innerY + 18)
+        { ToggleChannelOrLearn("dynamics/enable", rightButton); return; }
+        float rowY = innerY + 23 + 38 + 10, compY = rowY + 42, autoY = compY + 51;
+        if (x >= innerX && x <= innerX + innerWidth && y >= autoY && y <= autoY + 17)
+            ToggleChannelOrLearn("autolevel/enable", rightButton);
+    }
+
+    private void SelectChannelLearn(string parameter, bool remove = false)
+    {
+        string current = $"{channelEditorBus}:{channelEditorChannel}:{parameter}";
+        string legacy = $"{channelEditorBus}:{parameter}:{channelEditorChannel}";
+        if (learning && remove)
+        {
+            active.Mappings.Remove(current); active.Mappings.Remove(legacy); Save(); learnTarget = "";
+        }
+        else if (learning) learnTarget = current;
+    }
+
+    private void ToggleChannelOrLearn(string parameter, bool remove = false)
+    {
+        if (learning) { SelectChannelLearn(parameter, remove); return; }
+        if (remove) return;
+        ToggleChannelParameter(parameter);
+    }
+
+    private void ToggleChannelParameter(string parameter)
+    {
+        string address = ChannelAddress(parameter);
+        values[address] = !Bool(address);
+        Send(address, Bool(address) ? 1f : 0f);
+    }
+
+    private void EditChannelParameter(string parameter, bool remove)
+    {
+        if (learning) { SelectChannelLearn(parameter, remove); return; }
+        if (remove) return;
+        string address = ChannelAddress(parameter);
+        editingField = "channelParam:" + address;
+        editingText = ChannelValueText(address) == "—" ? "" : ChannelValueText(address);
+        SetFocus(hwnd);
+    }
+
+    private void CycleChannelParameter(string parameter, bool remove)
+    {
+        if (learning) { SelectChannelLearn(parameter, remove); return; }
+        if (remove) return;
+        string address = ChannelAddress(parameter);
+        int next = ((int)Math.Round(Num(address, 0)) + 1) % 3;
+        values[address] = next; Send(address, next);
     }
 
     private void ToggleEffect(string address)
@@ -1681,6 +2493,15 @@ internal sealed class Direct2DHost : HwndHost, IDisposable
 
     private void CommitField()
     {
+        if (editingField.StartsWith("channelParam:", StringComparison.Ordinal))
+        {
+            string address = editingField["channelParam:".Length..];
+            if (!float.TryParse(editingText, System.Globalization.NumberStyles.Float,
+                    System.Globalization.CultureInfo.InvariantCulture, out float channelValue) || !float.IsFinite(channelValue))
+            { status = "Enter a numeric channel value"; editingField = ""; editingText = ""; Invalidate(); return; }
+            values[address] = channelValue; Send(address, channelValue);
+            editingField = ""; editingText = ""; Invalidate(); return;
+        }
         if (editingField.StartsWith("controlRoom:", StringComparison.Ordinal))
         {
             string name = editingField["controlRoom:".Length..];
@@ -1690,7 +2511,7 @@ internal sealed class Direct2DHost : HwndHost, IDisposable
                 status = "Enter a numeric Control Room value";
                 editingField = ""; editingText = ""; Invalidate(); return;
             }
-            string address = "/" + name;
+            string address = ControlRoomAddress(name);
             values[address] = controlValue;
             Send(address, controlValue);
             editingField = ""; editingText = ""; Invalidate(); return;
@@ -2005,6 +2826,12 @@ internal sealed class Direct2DHost : HwndHost, IDisposable
             status = nextStatus;
             return statusChanged || connectionChanged;
         }
+        if (address.StartsWith("/controlroom/", StringComparison.Ordinal) && message.Value != null)
+        {
+            if (!values.TryGetValue(address, out var oldControlRoom) || !Equals(oldControlRoom, message.Value))
+            { values[address] = message.Value; return true; }
+            return false;
+        }
         if (ShouldLog(address)) AddLog($"{address}  {message.Value}");
         string[] parts = address.Split('/', StringSplitOptions.RemoveEmptyEntries);
         bool stateChanged = false;
@@ -2024,7 +2851,7 @@ internal sealed class Direct2DHost : HwndHost, IDisposable
                 if (channelNames.GetValueOrDefault(address) != name) { channelNames[address] = name; stateChanged = true; }
             }
             else if (message.Value != null && (!values.TryGetValue(address, out var previousValue) || !Equals(previousValue, message.Value)))
-            { values[address] = message.Value; channelEditor?.RefreshValue(address, message.Value); stateChanged = true; }
+            { values[address] = message.Value; stateChanged = true; }
         }
         if (parts.Length == 5 && parts[0] == "mix" && (parts[1] is "in" or "pb") && (parts[^1] is "fader" or "faderlin") &&
             int.TryParse(parts[2], out int ch) && int.TryParse(parts[3], out int output) && message.Value != null)

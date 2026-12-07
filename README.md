@@ -18,7 +18,7 @@ The project and C# source are in `Source`. The active project is `Source\Totalmi
 dotnet publish Source\TotalmixOSC.csproj -c Release -r win-x64 --no-self-contained -p:PublishSingleFile=false -o publish
 ```
 
-Install the .NET 10 SDK to build. `MainForm.cs`, `MixerBusCanvas.cs`, and `UniformScaleDecorator.cs` are retained legacy files and are explicitly excluded from the active project; the current UI is not a WinForms application. Build output (`bin`, `obj`, and `publish`) and per-user `settings.json` files are intentionally excluded from the repository.
+Install the .NET 10 SDK to build. `Source` contains only files used by the active project. Build output (`bin`, `obj`, and `publish`) and per-user `settings.json` files are intentionally excluded from the repository.
 
 ## Connect to TotalMix FX
 
