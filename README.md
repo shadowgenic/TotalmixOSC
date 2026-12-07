@@ -40,17 +40,13 @@ On startup and when a page is selected, the application requests `/sendall`, `/s
 
 ## Channel Settings, EQ, and Dynamics
 
-The current Direct2D build draws the `⚙`, `EQ`, and `D` channel buttons, but their parameter editor panels are **not implemented in this build**. They do not currently open settings controls. MIDI Learn can select these buttons, but mappings to them do not change a channel parameter. Use TotalMix FX to edit these settings; the application currently provides mixer faders, pan, mute, and solo, plus the global controls described below.
+Click the channel's `⚙`, `EQ`, or `D` button to open its editor. The three categories are available as tabs in the editor, and numeric values are sent to TotalMix when you press **Set** or Enter. Toggle controls send immediately. Channel parameter addresses use `/{bus}/{channel}/{parameter}` with zero-based channel indexes.
 
-For clarity, channel parameters use the OSC address form `/{bus}/{channel}/{parameter}`, where `bus` is `input`, `playback`, or `output` and channel numbers start at zero. The parameter scope intended for those three buttons is:
-
-- **⚙ Channel settings — Hardware Inputs:** `gain`, `48v`, `instrument`, `pad`, and `autoset` only on physical mic-preamp inputs; `msproc`, `phase`, `width`, `pfl`, `delay`, `color`, and `stereo` on input strips.
-- **⚙ Channel settings — Software Playback:** `playchan`, `msproc`, `phase`, `width`, `pfl`, `delay`, `color`, and `stereo`.
-- **⚙ Channel settings — Hardware Outputs:** `reflevel`, `fxreturn`, `crossfeed`, `loopback`, `talkbacksel`, `phase`, `width`, `delay`, `color`, and `stereo`. Talkback and loopback controls are output-only.
-- **EQ:** `lowcut/enable`, `lowcut/freq`, `lowcut/slope`, `eq/enable`, and EQ band gain/frequency/Q and supported filter-type parameters. Room EQ parameters are separate under `roomeq/...`.
-- **D Dynamics:** `dynamics/enable`, gain, attack, release, compressor threshold/ratio, expander threshold/ratio, and `autolevel/enable`, max gain, headroom, and rise time.
-
-The lists above describe parameter scope, not controls currently available in this build. The prefix is the bus and the channel index is zero-based (for example, `/input/0/gain`). Preamp gain/48 V must not appear on playback or output strips, and output-only routing controls must not appear on input or playback strips.
+- **⚙ Settings — Hardware Inputs:** preamp gain, 48 V, instrument, pad, and AutoSet appear only when the channel exposes those controls; input processing includes MS, phase, width, PFL, delay, color, and stereo.
+- **⚙ Settings — Software Playback:** playback channel, MS, phase, width, PFL, delay, color, and stereo.
+- **⚙ Settings — Hardware Outputs:** reference level, FX return, crossfeed, loopback, talkback selection, phase, width, delay, color, and stereo.
+- **EQ:** Low Cut, three EQ bands and their filter types, plus Room EQ bands.
+- **D Dynamics:** dynamics gain, attack and release, compressor and expander threshold/ratio, and Auto Level controls.
 
 ## MIDI
 

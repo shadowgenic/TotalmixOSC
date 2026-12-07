@@ -427,6 +427,7 @@ internal sealed class Direct2DHost : HwndHost, IDisposable
     private IntPtr hwnd, topWindow;
     private DeviceProfile active;
     private DeviceProfile connectionPage;
+    private ChannelEditorWindow channelEditor;
     private string selectedTab = "";
     private string learnTarget = "";
     private bool learning, logCollapsed = true, dirty = true, dragging, draggingHorizontal, draggingVertical, settingsTab, connectionMenuOpen;
@@ -1369,8 +1370,32 @@ internal sealed class Direct2DHost : HwndHost, IDisposable
                 SetCapture(hwnd); PointerMove(px, py); return;
             }
             if (control is "mute" or "solo") { ToggleChannel(name, ch, control); return; }
-            if (control == "details") { learnTarget = $"{name}:{ch}:details"; return; }
+            if (control is "details" or "eq" or "dynamics")
+            {
+                string view = control switch { "eq" => "EQ", "dynamics" => "Dynamics", _ => "Settings" };
+                string channelName = channelNames.GetValueOrDefault($"/{name}/{ch}/name", $"{name} {ch + 1}");
+                var profile = active;
+                owner.Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() => OpenChannelEditor(profile, name, ch, channelName, view)));
+                return;
+            }
         }
+    }
+
+    private void OpenChannelEditor(DeviceProfile profile, string bus, int channel, string channelName, string view)
+    {
+        if (!ReferenceEquals(profile, active)) return;
+        channelEditor = new ChannelEditorWindow(owner, bus, channel, channelName, profile.Name, profile.Model, view, values,
+            (address, value) =>
+            {
+                values[address] = value;
+                Send(address, value);
+                dirty = true;
+                Invalidate();
+            });
+        channelEditor.ShowDialog();
+        channelEditor = null;
+        dirty = true;
+        Invalidate();
     }
 
     private void PointerMove(int px, int py)
@@ -1968,11 +1993,13 @@ internal sealed class Direct2DHost : HwndHost, IDisposable
             }
             if (address == "/status/device" && message.Value is string deviceName && !active.NameCustomized)
             {
+                active.Model = deviceName;
                 string name = UniqueName(deviceName, active);
                 active.Name = name;
                 selectedTab = name;
                 Save();
             }
+            else if (address == "/status/device" && message.Value is string detectedModel) active.Model = detectedModel;
             string nextStatus = $"{active.Name} · {address[("/status/".Length)..]} {value}";
             bool connectionChanged = status != nextStatus;
             status = nextStatus;
@@ -1997,7 +2024,7 @@ internal sealed class Direct2DHost : HwndHost, IDisposable
                 if (channelNames.GetValueOrDefault(address) != name) { channelNames[address] = name; stateChanged = true; }
             }
             else if (message.Value != null && (!values.TryGetValue(address, out var previousValue) || !Equals(previousValue, message.Value)))
-            { values[address] = message.Value; stateChanged = true; }
+            { values[address] = message.Value; channelEditor?.RefreshValue(address, message.Value); stateChanged = true; }
         }
         if (parts.Length == 5 && parts[0] == "mix" && (parts[1] is "in" or "pb") && (parts[^1] is "fader" or "faderlin") &&
             int.TryParse(parts[2], out int ch) && int.TryParse(parts[3], out int output) && message.Value != null)
